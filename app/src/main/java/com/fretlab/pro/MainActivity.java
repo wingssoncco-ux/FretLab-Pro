@@ -1213,6 +1213,47 @@ public class MainActivity extends Activity {
 
         int note(int i) { return i == 0 ? target : upcoming[i - 1]; }
 
+        final Path clef = new Path();
+
+        /** Clave de Sol dibujada con trazos (no depende de la fuente del teléfono), con el 8 de guitarra.
+         *  (x, gLine) = centro de la espiral sobre la 2ª línea (Sol4); s = espacio entre líneas. */
+        void drawClef(Canvas c, float x, float gLine, float s, int color) {
+            clef.reset();
+            clef.moveTo(x + .15f * s, gLine - .05f * s);
+            clef.cubicTo(x - .30f * s, gLine - .30f * s, x + .10f * s, gLine - .85f * s, x + .50f * s, gLine - .50f * s);
+            clef.cubicTo(x + 1.0f * s, gLine - .10f * s, x + .65f * s, gLine + .95f * s, x - .10f * s, gLine + .90f * s);
+            clef.cubicTo(x - .95f * s, gLine + .85f * s, x - 1.15f * s, gLine - .30f * s, x - .50f * s, gLine - .95f * s);
+            clef.cubicTo(x + .05f * s, gLine - 1.45f * s, x + .65f * s, gLine - 2.05f * s, x + .55f * s, gLine - 2.95f * s);
+            clef.cubicTo(x + .50f * s, gLine - 3.65f * s, x - .05f * s, gLine - 3.85f * s, x - .12f * s, gLine - 3.20f * s);
+            clef.cubicTo(x - .22f * s, gLine - 2.55f * s, x + .02f * s, gLine - 1.00f * s, x + .25f * s, gLine + 1.65f * s);
+            clef.cubicTo(x + .33f * s, gLine + 2.35f * s, x - .25f * s, gLine + 2.65f * s, x - .52f * s, gLine + 2.20f * s);
+            p.setShader(null);
+            p.setColor(color);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setStrokeWidth(s * .2f);
+            c.drawPath(clef, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setStrokeCap(Paint.Cap.BUTT);
+            c.drawCircle(x - .36f * s, gLine + 2.05f * s, s * .3f, p);
+            // 8 debajo: la guitarra suena una octava más grave de lo escrito
+            label(c, "8", x + .2f * s, gLine + 3.55f * s, s * 1.05f, color);
+        }
+
+        /** Sostenido dibujado: dos barras verticales finas y dos travesaños gruesos inclinados. */
+        void drawSharp(Canvas c, float x, float y, float s, int color) {
+            p.setShader(null);
+            p.setColor(color);
+            p.setStyle(Paint.Style.FILL);
+            p.setStrokeWidth(Math.max(1, s * .1f));
+            c.drawLine(x - .17f * s, y - 1.15f * s, x - .17f * s, y + 1.30f * s, p);
+            c.drawLine(x + .17f * s, y - 1.30f * s, x + .17f * s, y + 1.15f * s, p);
+            p.setStrokeWidth(s * .2f);
+            c.drawLine(x - .42f * s, y - .30f * s, x + .42f * s, y - .52f * s, p);
+            c.drawLine(x - .42f * s, y + .52f * s, x + .42f * s, y + .30f * s, p);
+        }
+
         @Override protected void onDraw(Canvas c) {
             float W = getWidth(), H = getHeight(), gap = dp(6);
             float split = display == 3 ? W * .45f : W;
@@ -1255,38 +1296,54 @@ public class MainActivity extends Activity {
                 panel(c, left, 0, W, H);
                 c.save();
                 c.clipRect(rect);
-                float space = H / 15f, bottom = H * .68f;
-                float startX = left + dp(70), right = W - dp(12), span = (right - startX) / 5f;
+                // Guitarra: se escribe en clave de Sol con un 8 debajo (suena una octava más grave).
+                // Rango escrito: Mi3 (Mi2 real, 3 líneas adicionales abajo) hasta Si6 (5 líneas arriba).
+                float space = H / 16.5f, bottom = H * .64f;          // bottom = 1ª línea (Mi4 escrito)
+                float midY = bottom - 2 * space;                       // 3ª línea (Si4)
+                float startX = left + dp(10) + space * 4.2f, right = W - dp(12), span = (right - startX) / 5f;
+                p.setStyle(Paint.Style.FILL);
                 p.setColor(0xFFCBD5E1);
-                p.setStrokeWidth(dp(1.2f));
-                for (int i = 0; i < 5; i++) c.drawLine(left + dp(12), bottom - i * space, right, bottom - i * space, p);
-                label(c, "𝄞", left + dp(32), bottom + space * .9f, space * 6f, TEXT);
+                p.setStrokeWidth(Math.max(1, space * .09f));
+                for (int i = 0; i < 5; i++) c.drawLine(left + dp(10), bottom - i * space, right, bottom - i * space, p);
+                drawClef(c, left + dp(10) + space * 1.4f, bottom - space, space, TEXT);
                 p.setColor(0x2214B8A6);
-                c.drawRect(startX - dp(14), 0, startX + dp(14), H, p);
+                c.drawRect(startX - space * .9f, 0, startX + space * .9f, H, p);
                 p.setColor(0x9914B8A6);
                 p.setStrokeWidth(dp(1.5f));
                 c.drawLine(startX, 0, startX, H, p);
-                for (int i = 0; i < 4; i++) {
-                    int n = note(i) + 12;
-                    int step = (n / 12 - 1) * 7 + diat[n % 12] - (4 * 7 + 2);
+                for (int i = 3; i >= 0; i--) {
+                    int sounding = note(i), n = sounding + 12;      // nota escrita = una octava arriba
+                    int step = (n / 12 - 1) * 7 + diat[n % 12] - (4 * 7 + 2); // 0 = Mi4 (1ª línea), pasos de media línea
                     float y = bottom - step * space / 2, x = startX + (i + 1 - phase) * span;
+                    if (x < startX - span * .6f || x > right + space) continue;
                     int col = i == 0 ? ACCENT : TEXT;
-                    p.setColor(TEXT);
-                    p.setStrokeWidth(dp(1.2f));
+                    // Líneas adicionales: abajo (Do4, La3, Fa3 escritos) y arriba (La5, Do6, Mi6…)
+                    p.setColor(0xFFCBD5E1);
+                    p.setStrokeWidth(Math.max(1, space * .09f));
+                    for (int k = -2; k >= step; k -= 2)
+                        c.drawLine(x - space * 1.05f, bottom - k * space / 2, x + space * 1.05f, bottom - k * space / 2, p);
                     for (int k = 10; k <= step; k += 2)
-                        c.drawLine(x - space * 1.1f, bottom - k * space / 2, x + space * 1.1f, bottom - k * space / 2, p);
+                        c.drawLine(x - space * 1.05f, bottom - k * space / 2, x + space * 1.05f, bottom - k * space / 2, p);
+                    // Cabeza de nota (negra, ovalada e inclinada)
                     p.setColor(col);
                     c.save();
                     c.rotate(-20, x, y);
-                    rect.set(x - space * .65f, y - space * .45f, x + space * .65f, y + space * .45f);
+                    rect.set(x - space * .62f, y - space * .43f, x + space * .62f, y + space * .43f);
                     c.drawOval(rect, p);
                     c.restore();
-                    p.setStrokeWidth(dp(1.6f));
-                    if (step < 4) c.drawLine(x + space * .6f, y, x + space * .6f, y - space * 3.2f, p);
-                    else c.drawLine(x - space * .6f, y, x - space * .6f, y + space * 3.2f, p);
+                    // Plica: arriba a la derecha bajo la 3ª línea, abajo a la izquierda desde ella;
+                    // con líneas adicionales llega siempre hasta la línea central.
+                    p.setStrokeWidth(Math.max(1.5f, space * .11f));
+                    if (step < 4) {
+                        float sx = x + space * .58f;
+                        c.drawLine(sx, y - space * .1f, sx, Math.min(y - space * 3.5f, midY), p);
+                    } else {
+                        float sx = x - space * .58f;
+                        c.drawLine(sx, y + space * .1f, sx, Math.max(y + space * 3.5f, midY), p);
+                    }
                     if (n % 12 == 1 || n % 12 == 3 || n % 12 == 6 || n % 12 == 8 || n % 12 == 10)
-                        label(c, "♯", x - space * 1.5f, y + space * .5f, space * 1.6f, col);
-                    label(c, name(note(i)), x, H * .94f, dp(11), i == 0 ? ACCENT : MUTED);
+                        drawSharp(c, x - space * 1.55f, y, space, col);
+                    label(c, name(sounding), x, H * .965f, Math.min(dp(11), H * .065f), i == 0 ? ACCENT : MUTED);
                 }
                 c.restore();
             }
