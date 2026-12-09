@@ -1,21 +1,854 @@
 package com.fretlab.pro;
+
+import android.Manifest;
 import android.app.Activity;
-import android.os.Bundle;
-import android.media.*;
-import android.view.*;
-import android.widget.*;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.media.SoundPool;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
 import java.util.*;
+
 public class MainActivity extends Activity {
- static final int[] OPEN={64,59,55,50,45,40};
- static final String[] NOTES={"Do","Do♯","Re","Re♯","Mi","Fa","Fa♯","Sol","Sol♯","La","La♯","Si"};
- SoundPool pool; int[] sounds=new int[84]; Board board; TextView status, played; int lastString=-1,lastFret=-1; int target=64, score=0, attempts=0, root=0, mode=0; boolean quiz=false; int bpm=90, display=0; boolean wait=true, american=false; long beatStart=0; int[] upcoming=new int[4]; int streak=0; Trainer trainer; android.os.Handler clock=new android.os.Handler(); String[] US={"C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"}; String name(int n){return (american?US:NOTES)[n%12]+(n/12-1);} Random random=new Random();
- @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().getDecorView().setSystemUiVisibility(5894|1024|512); pool=new SoundPool.Builder().setMaxStreams(16).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
- new Thread(()->{for(int n=40;n<=83;n++){try{java.io.File f=new java.io.File(getCacheDir(),"n"+n+".wav");int count=22050;java.nio.ByteBuffer w=java.nio.ByteBuffer.allocate(44+count*2).order(java.nio.ByteOrder.LITTLE_ENDIAN);w.put("RIFF".getBytes());w.putInt(36+count*2);w.put("WAVEfmt ".getBytes());w.putInt(16);w.putShort((short)1);w.putShort((short)1);w.putInt(22050);w.putInt(44100);w.putShort((short)2);w.putShort((short)16);w.put("data".getBytes());w.putInt(count*2);double hz=440*Math.pow(2,(n-69)/12.0);for(int i=0;i<count;i++){double t=i/22050.0;w.putShort((short)(14000*Math.min(1,t*200)*Math.exp(-4*t)*(Math.sin(2*Math.PI*hz*t)+.2*Math.sin(4*Math.PI*hz*t))));}try(java.io.FileOutputStream out=new java.io.FileOutputStream(f)){out.write(w.array());}sounds[n]=pool.load(f.getAbsolutePath(),1);}catch(Exception e){android.util.Log.e("FretLab","audio",e);}}}).start();
- LinearLayout base=new LinearLayout(this);base.setOrientation(1);base.setBackgroundColor(0xff101827);LinearLayout bar=new LinearLayout(this);status=new TextView(this);status.setTextColor(-1);status.setTextSize(18);status.setText("FretLab Pro · Explorar");base.addView(status);played=new TextView(this);played.setTextColor(0xffffd166);played.setTextSize(18);played.setText("Nota tocada: —");base.addView(played);base.addView(bar);String[] labels={"Explorar","Mayor","Menor","Pentatónica","Acorde M","Acorde m","Práctica"};for(int i=0;i<labels.length;i++){final int k=i;Button bt=new Button(this);bt.setText(labels[i]);bar.addView(bt,new LinearLayout.LayoutParams(0,-2,1));bt.setOnClickListener(v->{mode=k;quiz=k==6;if(quiz)next();else status.setText(labels[k]);board.invalidate();});}Spinner keys=new Spinner(this);keys.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,NOTES));bar.addView(keys);keys.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int pos,long id){root=pos;if(board!=null)board.invalidate();}});board=new Board();LinearLayout controls=new LinearLayout(this);base.addView(controls);String[] views={"Diapasón","Cascada","Partitura","Combinado"};for(int j=0;j<4;j++){final int d=j;Button b2=new Button(this);b2.setText(views[j]);controls.addView(b2,new LinearLayout.LayoutParams(0,-2,1));b2.setOnClickListener(v->{display=d;trainer.setVisibility(d==0?View.GONE:View.VISIBLE);if(d!=0){quiz=true;mode=6;next();}else{quiz=false;mode=0;}board.invalidate();});}Button lang=new Button(this);lang.setText("Do/C");controls.addView(lang);lang.setOnClickListener(v->{american=!american;board.invalidate();});Button hold=new Button(this);hold.setText("Espera");controls.addView(hold);hold.setOnClickListener(v->{wait=!wait;hold.setText(wait?"Espera":"Continuo");});SeekBar speed=new SeekBar(this);speed.setMax(210);speed.setProgress(60);controls.addView(speed,new LinearLayout.LayoutParams(100,-2));speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int p,boolean u){bpm=p+30;}});trainer=new Trainer();base.addView(trainer,new LinearLayout.LayoutParams(-1,0,1));trainer.setVisibility(View.GONE);base.addView(board,new LinearLayout.LayoutParams(-1,0,1));setContentView(base);clock.post(new Runnable(){public void run(){if(display!=0&&quiz){if(!wait&&android.os.SystemClock.uptimeMillis()-beatStart>=60000/bpm){attempts++;streak=0;next();}trainer.invalidate();}clock.postDelayed(this,16);}});}
- void next(){target=upcoming[0]>=40?upcoming[0]:40+random.nextInt(44);for(int i=0;i<3;i++)upcoming[i]=upcoming[i+1]>=40?upcoming[i+1]:40+random.nextInt(44);upcoming[3]=40+random.nextInt(44);beatStart=android.os.SystemClock.uptimeMillis();status.setText("Ubica "+name(target)+" · "+score+"/"+attempts+" · Racha "+streak+" · "+bpm+" BPM");}
- void hit(int n){played.setText("Nota tocada: "+name(n)+" · Cuerda "+(lastString+1)+" · Traste "+lastFret+" · "+String.format(java.util.Locale.US,"%.2f Hz",440*Math.pow(2,(n-69)/12.0)));if(sounds[n]!=0)pool.play(sounds[n],.8f,.8f,1,0,1);if(quiz){attempts++;if(n==target){score++;streak++;next();}else {streak=0;status.setText("Intenta otra vez: "+NOTES[target%12]+(target/12-1)+" · "+score+"/"+attempts);}}else status.setText(NOTES[n%12]+(n/12-1)+" · "+String.format(java.util.Locale.US,"%.2f Hz",440*Math.pow(2,(n-69)/12.0)));}
- class Board extends View{Paint p=new Paint(3);int[][] sets={{},{0,2,4,5,7,9,11},{0,2,3,5,7,8,10},{0,3,5,7,10},{0,4,7},{0,3,7},{}};Board(){super(MainActivity.this);}protected void onDraw(Canvas c){float w=getWidth()/20f,h=getHeight()/7f;p.setTextAlign(Paint.Align.CENTER);p.setTextSize(Math.min(w*.37f,h*.35f));for(int f=0;f<20;f++){p.setColor(0xffaab8ce);c.drawText(""+f,(f+.5f)*w,h*.40f,p);if(f==3||f==5||f==7||f==9||f==12||f==15||f==17||f==19){p.setColor(0xffffd166);float r=Math.min(w,h)*.10f;if(f==12){c.drawCircle((f+.35f)*w,h*.75f,r,p);c.drawCircle((f+.65f)*w,h*.75f,r,p);}else c.drawCircle((f+.5f)*w,h*.75f,r,p);}for(int s=0;s<6;s++){int n=OPEN[s]+f;float x=(f+.5f)*w,y=(s+1.5f)*h;p.setColor(0xff64748b);c.drawLine(f*w,y,(f+1)*w,y,p);c.drawLine(f*w,y-h/2,f*w,y+h/2,p);boolean show=mode==0;for(int a:sets[mode])if((n-root+12)%12==a)show=true;boolean selected=s==lastString&&f==lastFret;if(show||selected){p.setColor(selected?0xffffd166:n%12==root?0xff0d9488:0xff334155);c.drawCircle(x,y,Math.min(w,h)*.43f,p);p.setColor(selected?0xff101827:-1);c.drawText((american?US:NOTES)[n%12],x,y+p.getTextSize()/3,p);}}}}public boolean onTouchEvent(android.view.MotionEvent e){int a=e.getActionMasked();if(a==0||a==5){int i=e.getActionIndex();int f=(int)(e.getX(i)*20/getWidth()),s=(int)(e.getY(i)*7/getHeight())-1;if(s>=0&&s<6&&f>=0&&f<20){lastString=s;lastFret=f;hit(OPEN[s]+f);invalidate();}}return true;}}
- class Trainer extends View {Paint p=new Paint(3);Trainer(){super(MainActivity.this);}void label(Canvas c,String t,float x,float y){p.setColor(-1);p.setTextSize(20);c.drawText(t,x,y,p);}protected void onDraw(Canvas c){float w=getWidth(),h=getHeight(),split=display==3?w*.45f:w;float phase=Math.min(1,(android.os.SystemClock.uptimeMillis()-beatStart)/(60000f/bpm));if(display==1||display==3){p.setColor(0xff334155);for(int i=0;i<12;i++)c.drawLine(i*split/12,0,i*split/12,h,p);p.setColor(0xff14b8a6);c.drawLine(0,h*.85f,split,h*.85f,p);for(int i=0;i<4;i++){int n=i==0?target:upcoming[i-1];float x=(n%12+.5f)*split/12,y=h*.85f+(phase-i-1)*h*.23f;p.setColor(0xff0d9488);c.drawRoundRect(x-18,y-12,x+18,y+12,5,5,p);label(c,name(n),x-15,y+6);}}if(display==2||display==3){float left=display==3?split:0,space=h/15f, bottom=h*.65f;p.setColor(0xffcbd5e1);for(int i=0;i<5;i++)c.drawLine(left+25,bottom-i*space,w-10,bottom-i*space,p);label(c,"𝄞",left+4,bottom-space);int[] diat={0,0,1,1,2,3,3,4,4,5,5,6};for(int i=0;i<4;i++){int n=(i==0?target:upcoming[i-1])+12;int step=(n/12-1)*7+diat[n%12]-(4*7+2);float y=bottom-step*space/2,x=left+55+(i+1-phase)*(w-left-70)/5;p.setColor(i==0?0xff14b8a6:-1);c.drawOval(x-7,y-4,x+7,y+4,p);c.drawLine(x+7,y,x+7,y-space*3,p);for(int k=-2;k>=step;k-=2)c.drawLine(x-11,bottom-k*space/2,x+11,bottom-k*space/2,p);for(int k=10;k<=step;k+=2)c.drawLine(x-11,bottom-k*space/2,x+11,bottom-k*space/2,p);if(n%12==1||n%12==3||n%12==6||n%12==8||n%12==10)label(c,"♯",x-22,y+5);}}}}
- @Override protected void onDestroy(){clock.removeCallbacksAndMessages(null);super.onDestroy();if(pool!=null)pool.release();}
+    static final int[] OPEN = {64, 59, 55, 50, 45, 40};
+    static final String[] NOTES = {"Do","Do♯","Re","Re♯","Mi","Fa","Fa♯","Sol","Sol♯","La","La♯","Si"};
+    static final String[] US = {"C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"};
+    static final int[] MARKERS = {3, 5, 7, 9, 12, 15, 17, 19};
+
+    // Paleta
+    static final int BG_TOP = 0xFF111A2E, BG_BOTTOM = 0xFF0A0F1C;
+    static final int PANEL = 0xFF131C2E, CHIP = 0xFF1E293B, BORDER = 0xFF2C3B55;
+    static final int TEXT = 0xFFE2E8F0, MUTED = 0xFF94A3B8;
+    static final int ACCENT = 0xFF14B8A6, ACCENT_DARK = 0xFF0F766E;
+    static final int GOLD = 0xFFFFD166, INK = 0xFF0B1120, NOTE = 0xFF33476B;
+    static final int VIOLET = 0xFF8B5CF6, RED = 0xFFF87171;
+    static final int REQ_MIC = 7;
+
+    SoundPool pool; int[] sounds = new int[84];
+    Board board; Trainer trainer; Tuner tuner; TextView status, played, bpmLabel, micChip;
+    // Escucha por micrófono
+    Listener listener;
+    boolean wantListen = false, exactOctave = true;
+    int heard = -1, lastAccepted = -1;
+    float heardCents = 0;
+    ArrayAdapter<String> keyAdapter;
+    final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>();
+    int lastString = -1, lastFret = -1;
+    int target = 64, score = 0, attempts = 0, root = 0, mode = 0;
+    boolean quiz = false;
+    int bpm = 90, display = 0;
+    boolean wait = true, american = false;
+    long beatStart = 0;
+    int[] upcoming = new int[4];
+    int streak = 0;
+    Handler clock = new Handler();
+    Random random = new Random();
+
+    String name(int n) { return (american ? US : NOTES)[n % 12] + (n / 12 - 1); }
+    String pitch(int n) { return (american ? US : NOTES)[n % 12]; }
+    float dp(float v) { return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+    static boolean isMarker(int f) { for (int m : MARKERS) if (m == f) return true; return false; }
+    static int lighten(int c, float t) {
+        int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+        return Color.argb(Color.alpha(c), (int) (r + (255 - r) * t), (int) (g + (255 - g) * t), (int) (b + (255 - b) * t));
+    }
+
+    // ---------- Estilo de controles ----------
+    TextView chip(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        int px = (int) dp(10), py = (int) dp(7);
+        t.setPadding(px, py, px, py);
+        t.setClickable(true);
+        styleChip(t, false);
+        return t;
+    }
+
+    void styleChip(TextView t, boolean on) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(18));
+        if (on) {
+            g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            g.setColors(new int[]{ACCENT, ACCENT_DARK});
+            t.setTextColor(Color.WHITE);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            g.setColor(CHIP);
+            g.setStroke((int) dp(1), BORDER);
+            t.setTextColor(TEXT);
+            t.setTypeface(Typeface.DEFAULT);
+        }
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
+    }
+
+    void select(List<TextView> group, int index) {
+        for (int i = 0; i < group.size(); i++) styleChip(group.get(i), i == index);
+    }
+
+    LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        return r;
+    }
+
+    LinearLayout.LayoutParams cell(float weight) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(weight > 0 ? 0 : -2, -2, weight);
+        int m = (int) dp(3);
+        lp.setMargins(m, m, m, m);
+        return lp;
+    }
+
+    TextView caption(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(11);
+        t.setTextColor(MUTED);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLetterSpacing(0.08f);
+        t.setPadding((int) dp(6), 0, (int) dp(4), 0);
+        return t;
+    }
+
+    @Override
+    public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().getDecorView().setSystemUiVisibility(5894 | 1024 | 512);
+        getWindow().setStatusBarColor(BG_TOP);
+        getWindow().setNavigationBarColor(BG_BOTTOM);
+        pool = new SoundPool.Builder().setMaxStreams(16)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
+        new Thread(this::buildSounds).start();
+
+        LinearLayout base = new LinearLayout(this);
+        base.setOrientation(LinearLayout.VERTICAL);
+        base.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG_TOP, BG_BOTTOM}));
+        int pad = (int) dp(10);
+        base.setPadding(pad, (int) dp(6), pad, (int) dp(8));
+
+        // Cabecera: título, estado y nota tocada
+        LinearLayout header = row();
+        TextView title = new TextView(this);
+        SpannableString ss = new SpannableString("FretLab Pro");
+        ss.setSpan(new ForegroundColorSpan(ACCENT), 8, 11, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        title.setText(ss);
+        title.setTextColor(TEXT);
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams tlp = cell(0);
+        tlp.rightMargin = (int) dp(16);
+        header.addView(title, tlp);
+        status = new TextView(this);
+        status.setTextColor(TEXT);
+        status.setTextSize(15);
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setText("Explorar · toca cualquier traste");
+        header.addView(status, cell(1));
+        // Escucha: afinador, botón de micrófono y criterio de octava
+        tuner = new Tuner();
+        tuner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tulp = cell(0);
+        tulp.width = (int) dp(110);
+        tulp.height = (int) dp(28);
+        header.addView(tuner, tulp);
+        micChip = chip("🎤 Escuchar");
+        header.addView(micChip, cell(0));
+        micChip.setOnClickListener(v -> toggleListening());
+        TextView octave = chip("Octava exacta");
+        header.addView(octave, cell(0));
+        octave.setOnClickListener(v -> {
+            exactOctave = !exactOctave;
+            octave.setText(exactOctave ? "Octava exacta" : "Cualquier octava");
+        });
+        played = new TextView(this);
+        played.setTextColor(GOLD);
+        played.setTextSize(14);
+        played.setTypeface(Typeface.DEFAULT_BOLD);
+        played.setPadding((int) dp(12), (int) dp(5), (int) dp(12), (int) dp(5));
+        GradientDrawable pg = new GradientDrawable();
+        pg.setCornerRadius(dp(14));
+        pg.setColor(0x26FFD166);
+        pg.setStroke((int) dp(1), 0x80FFD166);
+        played.setBackground(pg);
+        played.setText("♪ —");
+        header.addView(played, cell(0));
+        base.addView(header);
+
+        // Fila de modos + tonalidad
+        LinearLayout bar = row();
+        bar.addView(caption("MODO"));
+        String[] labels = {"Explorar","Mayor","Menor","Pentatónica","Acorde M","Acorde m","Práctica"};
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i;
+            TextView bt = chip(labels[i]);
+            modeChips.add(bt);
+            bar.addView(bt, cell(1));
+            bt.setOnClickListener(v -> {
+                mode = k;
+                quiz = k == 6;
+                select(modeChips, k);
+                if (quiz) next(); else status.setText(labels[k]);
+                board.invalidate();
+            });
+        }
+        select(modeChips, 0);
+        bar.addView(caption("TONO"));
+        Spinner keys = new Spinner(this);
+        keyAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, new ArrayList<>(Arrays.asList(NOTES))) {
+            @Override public View getView(int pos, View cv, ViewGroup parent) {
+                TextView v = (TextView) super.getView(pos, cv, parent);
+                v.setText(pitch(pos));
+                v.setTextColor(GOLD);
+                v.setTypeface(Typeface.DEFAULT_BOLD);
+                v.setGravity(Gravity.CENTER);
+                return v;
+            }
+            @Override public View getDropDownView(int pos, View cv, ViewGroup parent) {
+                TextView v = (TextView) super.getDropDownView(pos, cv, parent);
+                v.setText(pitch(pos));
+                return v;
+            }
+        };
+        keyAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        keys.setAdapter(keyAdapter);
+        GradientDrawable kg = new GradientDrawable();
+        kg.setCornerRadius(dp(18));
+        kg.setColor(CHIP);
+        kg.setStroke((int) dp(1), 0x80FFD166);
+        keys.setBackground(kg);
+        keys.setPopupBackgroundDrawable(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{CHIP, CHIP}));
+        keys.setPadding((int) dp(8), 0, (int) dp(8), 0);
+        LinearLayout.LayoutParams klp = cell(0);
+        klp.width = (int) dp(72);
+        bar.addView(keys, klp);
+        keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onNothingSelected(AdapterView<?> p) {}
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                root = pos;
+                if (board != null) board.invalidate();
+            }
+        });
+        base.addView(bar);
+
+        // Fila de vistas, nomenclatura, espera y tempo
+        LinearLayout controls = row();
+        controls.addView(caption("VISTA"));
+        String[] views = {"Diapasón","Cascada","Partitura","Combinado"};
+        for (int j = 0; j < views.length; j++) {
+            final int d = j;
+            TextView b2 = chip(views[j]);
+            viewChips.add(b2);
+            controls.addView(b2, cell(1));
+            b2.setOnClickListener(v -> {
+                display = d;
+                select(viewChips, d);
+                trainer.setVisibility(d == 0 ? View.GONE : View.VISIBLE);
+                if (d != 0) { quiz = true; mode = 6; next(); }
+                else { quiz = false; mode = 0; status.setText("Explorar"); }
+                select(modeChips, mode);
+                board.invalidate();
+            });
+        }
+        select(viewChips, 0);
+        TextView lang = chip("Do Re Mi");
+        controls.addView(lang, cell(0));
+        lang.setOnClickListener(v -> {
+            american = !american;
+            lang.setText(american ? "C D E" : "Do Re Mi");
+            keyAdapter.notifyDataSetChanged();
+            board.invalidate();
+            trainer.invalidate();
+        });
+        TextView hold = chip("Espera");
+        styleChip(hold, true);
+        controls.addView(hold, cell(0));
+        hold.setOnClickListener(v -> {
+            wait = !wait;
+            hold.setText(wait ? "Espera" : "Continuo");
+            styleChip(hold, wait);
+        });
+        bpmLabel = caption("90 BPM");
+        bpmLabel.setTextColor(TEXT);
+        controls.addView(bpmLabel);
+        SeekBar speed = new SeekBar(this);
+        speed.setMax(210);
+        speed.setProgress(60);
+        speed.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        speed.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        speed.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+        controls.addView(speed, new LinearLayout.LayoutParams((int) dp(120), -2));
+        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
+            public void onProgressChanged(SeekBar s, int p, boolean u) {
+                bpm = p + 30;
+                bpmLabel.setText(bpm + " BPM");
+            }
+        });
+        base.addView(controls);
+
+        trainer = new Trainer();
+        LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(-1, 0, 1);
+        trlp.topMargin = (int) dp(6);
+        base.addView(trainer, trlp);
+        trainer.setVisibility(View.GONE);
+        board = new Board();
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, 0, 1);
+        blp.topMargin = (int) dp(6);
+        base.addView(board, blp);
+        setContentView(base);
+
+        clock.post(new Runnable() {
+            public void run() {
+                if (display != 0 && quiz) {
+                    if (!wait && SystemClock.uptimeMillis() - beatStart >= 60000 / bpm) { attempts++; streak = 0; next(); }
+                    trainer.invalidate();
+                }
+                clock.postDelayed(this, 16);
+            }
+        });
+    }
+
+    void buildSounds() {
+        for (int n = 40; n <= 83; n++) {
+            try {
+                java.io.File f = new java.io.File(getCacheDir(), "n" + n + ".wav");
+                int count = 22050;
+                java.nio.ByteBuffer w = java.nio.ByteBuffer.allocate(44 + count * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                w.put("RIFF".getBytes()); w.putInt(36 + count * 2); w.put("WAVEfmt ".getBytes()); w.putInt(16);
+                w.putShort((short) 1); w.putShort((short) 1); w.putInt(22050); w.putInt(44100);
+                w.putShort((short) 2); w.putShort((short) 16); w.put("data".getBytes()); w.putInt(count * 2);
+                double hz = 440 * Math.pow(2, (n - 69) / 12.0);
+                for (int i = 0; i < count; i++) {
+                    double t = i / 22050.0;
+                    w.putShort((short) (14000 * Math.min(1, t * 200) * Math.exp(-4 * t)
+                            * (Math.sin(2 * Math.PI * hz * t) + .2 * Math.sin(4 * Math.PI * hz * t))));
+                }
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(w.array()); }
+                sounds[n] = pool.load(f.getAbsolutePath(), 1);
+            } catch (Exception e) { android.util.Log.e("FretLab", "audio", e); }
+        }
+    }
+
+    void next() {
+        target = upcoming[0] >= 40 ? upcoming[0] : 40 + random.nextInt(44);
+        for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : 40 + random.nextInt(44);
+        upcoming[3] = 40 + random.nextInt(44);
+        beatStart = SystemClock.uptimeMillis();
+        status.setText("Ubica " + name(target) + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak + "  ·  " + bpm + " BPM");
+    }
+
+    void hit(int n) {
+        String hz = String.format(Locale.US, "%.2f Hz", 440 * Math.pow(2, (n - 69) / 12.0));
+        played.setText("♪ " + name(n) + "  ·  C" + (lastString + 1) + " T" + lastFret + "  ·  " + hz);
+        if (sounds[n] != 0) pool.play(sounds[n], .8f, .8f, 1, 0, 1);
+        if (quiz) {
+            attempts++;
+            if (n == target) { score++; streak++; next(); }
+            else { streak = 0; status.setText("Intenta otra vez: " + name(target) + "  ·  " + score + "/" + attempts); }
+        } else status.setText(name(n) + "  ·  " + hz);
+    }
+
+    // ---------- Escucha de la guitarra real ----------
+    void toggleListening() {
+        if (wantListen) {
+            wantListen = false;
+            stopListening();
+            status.setText("Micrófono apagado");
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        } else {
+            wantListen = true;
+            startListening();
+        }
+        refreshMic();
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code != REQ_MIC) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            wantListen = true;
+            startListening();
+        } else status.setText("Sin permiso de micrófono: no puedo escuchar la guitarra");
+        refreshMic();
+    }
+
+    void startListening() {
+        if (listener != null) return;
+        heard = -1; lastAccepted = -1;
+        listener = new Listener();
+        listener.start();
+        status.setText(quiz ? "Escuchando… toca " + name(target) : "Escuchando… toca una nota en tu guitarra");
+    }
+
+    void stopListening() {
+        if (listener != null) { listener.running = false; listener = null; }
+        heard = -1; lastAccepted = -1;
+        if (board != null) board.invalidate();
+        if (tuner != null) tuner.invalidate();
+    }
+
+    void refreshMic() {
+        if (micChip == null) return;
+        styleChip(micChip, wantListen);
+        micChip.setText(wantListen ? "🎤 Escuchando" : "🎤 Escuchar");
+        tuner.setVisibility(wantListen ? View.VISIBLE : View.GONE);
+    }
+
+    /** Llamado en el hilo principal cuando el detector oye una nota estable. */
+    void onHeard(int n, float cents, boolean onset, boolean attack) {
+        heard = n;
+        heardCents = cents;
+        tuner.invalidate();
+        if (!onset) return;
+        board.invalidate();
+        String c = (cents >= 0 ? "+" : "") + Math.round(cents) + "¢";
+        played.setText("🎤 " + name(n) + "  ·  " + c);
+        if (n == lastAccepted && !attack) return; // misma nota aún sonando: no cuenta otra vez
+        lastAccepted = n;
+        if (quiz) {
+            attempts++;
+            boolean ok = exactOctave ? n == target : n % 12 == target % 12;
+            if (ok) { score++; streak++; next(); }
+            else { streak = 0; status.setText("Escuché " + name(n) + " · busca " + name(target) + "  ·  " + score + "/" + attempts); }
+        } else status.setText("Escuché " + name(n) + "  ·  " + c);
+    }
+
+    /** Silencio: la siguiente nota, aunque sea la misma, cuenta como nueva. */
+    void onSilence() {
+        heard = -1;
+        lastAccepted = -1;
+        tuner.invalidate();
+        board.invalidate();
+    }
+
+    class Listener extends Thread {
+        volatile boolean running = true;
+        static final int SR = 44100, N = 2048;
+
+        @Override public void run() {
+            AudioRecord rec;
+            try {
+                int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                rec = new AudioRecord(MediaRecorder.AudioSource.MIC, SR, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, Math.max(min, N * 4));
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); fail(); return; }
+                rec.startRecording();
+            } catch (Exception e) {
+                android.util.Log.e("FretLab", "mic", e);
+                fail();
+                return;
+            }
+            short[] buf = new short[N];
+            float[] x = new float[N], d = new float[N / 2];
+            int candidate = -2, count = 0;
+            float prevRms = 0;
+            boolean attack = false;
+            while (running) {
+                int read = 0;
+                while (read < N && running) {
+                    int r = rec.read(buf, read, N - read);
+                    if (r <= 0) { running = false; break; }
+                    read += r;
+                }
+                if (read < N) break;
+                double sum = 0;
+                for (int i = 0; i < N; i++) { x[i] = buf[i] / 32768f; sum += x[i] * x[i]; }
+                float rms = (float) Math.sqrt(sum / N);
+                // Un golpe nuevo (volumen que se dispara) reinicia la detección,
+                // así la misma nota tocada dos veces seguidas cuenta dos veces.
+                if (rms > 0.02f && rms > prevRms * 2.2f) { candidate = -2; count = 0; attack = true; }
+                prevRms = rms;
+                int note = -1;
+                float cents = 0;
+                if (rms > 0.01f) {
+                    float hz = yin(x, d, SR);
+                    if (hz > 60 && hz < 1400) {
+                        double m = 69 + 12 * Math.log(hz / 440.0) / Math.log(2);
+                        note = (int) Math.round(m);
+                        cents = (float) ((m - note) * 100);
+                    }
+                }
+                if (note == candidate) count++;
+                else { candidate = note; count = 1; }
+                // 3 bloques iguales seguidos (~140 ms) = nota estable
+                if (count >= 3) {
+                    final int n = note; final float ct = cents; final boolean onset = count == 3;
+                    final boolean fresh = onset && attack;
+                    if (onset) attack = false;
+                    if (n >= 0) runOnUiThread(() -> { if (listener == this) onHeard(n, ct, onset, fresh); });
+                    else if (onset) runOnUiThread(() -> { if (listener == this) onSilence(); });
+                }
+            }
+            try { rec.stop(); } catch (Exception ignored) {}
+            rec.release();
+        }
+
+        void fail() {
+            runOnUiThread(() -> {
+                if (listener != this) return;
+                listener = null;
+                wantListen = false;
+                refreshMic();
+                status.setText("No pude abrir el micrófono");
+            });
+        }
+    }
+
+    /** Detector de tono YIN (de Cheveigné y Kawahara, 2002). Devuelve Hz o -1. */
+    static float yin(float[] x, float[] d, int sr) {
+        int w = x.length / 2;
+        d[0] = 1;
+        float run = 0;
+        for (int tau = 1; tau < w; tau++) {
+            float s = 0;
+            for (int i = 0; i < w; i++) { float df = x[i] - x[i + tau]; s += df * df; }
+            run += s;
+            d[tau] = run == 0 ? 1 : s * tau / run;
+        }
+        int tau = -1;
+        for (int t = Math.max(2, sr / 1400); t < w - 1; t++) {
+            if (d[t] < 0.15f) {
+                while (t + 1 < w - 1 && d[t + 1] < d[t]) t++;
+                tau = t;
+                break;
+            }
+        }
+        if (tau < 0) return -1;
+        float a = d[tau - 1], b = d[tau], c = d[tau + 1], den = a + c - 2 * b;
+        float shift = den != 0 ? .5f * (a - c) / den : 0;
+        return sr / (tau + shift);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        stopListening();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (wantListen && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startListening();
+    }
+
+    // ---------- Afinador (aguja de ±50 cents) ----------
+    class Tuner extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rect = new RectF();
+
+        Tuner() { super(MainActivity.this); }
+
+        @Override protected void onDraw(Canvas c) {
+            float W = getWidth(), H = getHeight(), mid = W / 2f;
+            rect.set(0, 0, W, H);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(CHIP);
+            c.drawRoundRect(rect, H / 2, H / 2, p);
+            p.setColor(BORDER);
+            p.setStrokeWidth(dp(1));
+            for (int k = -2; k <= 2; k++) {
+                float x = mid + k * (W * .4f) / 2, len = k == 0 ? H * .5f : H * .25f;
+                c.drawLine(x, H - len, x, H, p);
+            }
+            if (heard < 0) {
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setTextSize(H * .45f);
+                p.setColor(MUTED);
+                c.drawText("en espera", mid, H * .62f, p);
+                return;
+            }
+            float ac = Math.abs(heardCents);
+            int col = ac < 10 ? ACCENT : ac < 25 ? GOLD : RED;
+            float x = mid + Math.max(-50, Math.min(50, heardCents)) / 50f * W * .4f;
+            p.setColor(col);
+            p.setStrokeWidth(dp(3));
+            c.drawLine(x, H * .15f, x, H * .85f, p);
+            c.drawCircle(x, H * .15f, dp(3), p);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(H * .42f);
+            c.drawText(pitch(heard), dp(8), H * .62f, p);
+        }
+    }
+
+    // ---------- Diapasón ----------
+    class Board extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final int[][] sets = {{}, {0,2,4,5,7,9,11}, {0,2,3,5,7,8,10}, {0,3,5,7,10}, {0,4,7}, {0,3,7}, {}};
+        Shader wood;
+        final RectF rect = new RectF();
+
+        Board() { super(MainActivity.this); }
+
+        @Override protected void onSizeChanged(int W, int H, int ow, int oh) {
+            float h = H / 7f;
+            wood = new LinearGradient(0, h, 0, 7 * h,
+                    new int[]{0xFF6B4329, 0xFF4A2E1B, 0xFF573621, 0xFF3A2414}, null, Shader.TileMode.CLAMP);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float W = getWidth(), H = getHeight(), w = W / 20f, h = H / 7f, top = h, bot = 7 * h, u = Math.min(w, h);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(null);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+
+            // Números de traste
+            p.setTextSize(Math.min(w * .36f, h * .38f));
+            for (int f = 0; f < 20; f++) {
+                boolean sel = f == lastFret;
+                p.setColor(sel ? GOLD : isMarker(f) ? TEXT : MUTED);
+                c.drawText("" + f, (f + .5f) * w, h * .62f, p);
+            }
+
+            // Zona de cuerdas al aire (clavijero)
+            p.setColor(0xFF182235);
+            rect.set(0, top, w, bot);
+            c.drawRoundRect(rect, u * .25f, u * .25f, p);
+
+            // Madera del diapasón y veta
+            p.setShader(wood);
+            c.drawRect(w, top, W, bot, p);
+            p.setShader(null);
+            p.setStrokeWidth(Math.max(1, u * .02f));
+            for (int i = 0; i < 16; i++) {
+                float y = top + (i + .5f) * (bot - top) / 16;
+                p.setColor(i % 2 == 0 ? 0x12FFFFFF : 0x18000000);
+                c.drawLine(w, y + (i % 3) * u * .05f, W, y - (i % 2) * u * .06f, p);
+            }
+            // Filetes laterales
+            p.setColor(0xFFE8DCC4);
+            p.setStrokeWidth(u * .05f);
+            c.drawLine(w, top, W, top, p);
+            c.drawLine(w, bot, W, bot, p);
+
+            // Incrustaciones de nácar
+            float r = u * .17f;
+            for (int f : MARKERS) {
+                float x = (f + .5f) * w;
+                if (f == 12) { inlay(c, x, 3 * h, r); inlay(c, x, 5 * h, r); }
+                else inlay(c, x, 4 * h, r);
+            }
+
+            // Trastes metálicos
+            for (int f = 1; f < 19; f++) {
+                float x = (f + 1) * w;
+                p.setColor(0xFF6B7280);
+                p.setStrokeWidth(u * .08f);
+                c.drawLine(x, top, x, bot, p);
+                p.setColor(0xFFE5E7EB);
+                p.setStrokeWidth(u * .03f);
+                c.drawLine(x - u * .015f, top, x - u * .015f, bot, p);
+            }
+            // Cejuela
+            p.setColor(0xFFF5F0E1);
+            c.drawRect(w - u * .06f, top, w + u * .12f, bot, p);
+            p.setColor(0x33000000);
+            c.drawRect(w + u * .08f, top, w + u * .12f, bot, p);
+
+            // Cuerdas: agudas de acero, graves entorchadas
+            for (int s = 0; s < 6; s++) {
+                float y = (s + 1.5f) * h, t = u * (.03f + s * .02f);
+                p.setColor(0x55000000);
+                p.setStrokeWidth(t);
+                c.drawLine(0, y + t * .9f, W, y + t * .9f, p);
+                p.setColor(s < 3 ? 0xFFCBD5E1 : 0xFFC9A46A);
+                c.drawLine(0, y, W, y, p);
+                p.setColor(0x80FFFFFF);
+                p.setStrokeWidth(Math.max(1, t * .3f));
+                c.drawLine(0, y - t * .2f, W, y - t * .2f, p);
+            }
+
+            // Notas
+            float R = u * .40f;
+            for (int f = 0; f < 20; f++) for (int s = 0; s < 6; s++) {
+                int n = OPEN[s] + f;
+                boolean show = mode == 0;
+                for (int a : sets[mode]) if ((n - root + 12) % 12 == a) show = true;
+                boolean selected = s == lastString && f == lastFret;
+                boolean fromMic = n == heard; // todas las posiciones de la nota que oye el micrófono
+                if (!show && !selected && !fromMic) continue;
+                float x = (f + .5f) * w, y = (s + 1.5f) * h;
+                int col = selected ? GOLD : fromMic ? VIOLET : n % 12 == root ? ACCENT : NOTE;
+                if (selected) { p.setColor(0x55FFD166); c.drawCircle(x, y, R * 1.35f, p); }
+                else if (fromMic) { p.setColor(0x558B5CF6); c.drawCircle(x, y, R * 1.35f, p); }
+                p.setColor(0x66000000);
+                c.drawCircle(x, y + R * .12f, R, p);
+                p.setShader(new RadialGradient(x - R * .35f, y - R * .35f, R * 1.4f, lighten(col, .35f), col, Shader.TileMode.CLAMP));
+                c.drawCircle(x, y, R, p);
+                p.setShader(null);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(u * .04f);
+                p.setColor(selected ? 0xFFFFF3C4 : 0x59FFFFFF);
+                c.drawCircle(x, y, R, p);
+                p.setStyle(Paint.Style.FILL);
+                String label = pitch(n);
+                p.setTextSize(R * (label.length() > 2 ? .62f : .78f));
+                p.setColor(selected ? INK : Color.WHITE);
+                c.drawText(label, x, y + p.getTextSize() / 3, p);
+            }
+        }
+
+        void inlay(Canvas c, float x, float y, float r) {
+            p.setShader(new RadialGradient(x - r * .3f, y - r * .3f, r * 1.3f, 0xFFFFFFFF, 0xFFD8CFBF, Shader.TileMode.CLAMP));
+            c.drawCircle(x, y, r, p);
+            p.setShader(null);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                int i = e.getActionIndex();
+                int f = (int) (e.getX(i) * 20 / getWidth()), s = (int) (e.getY(i) * 7 / getHeight()) - 1;
+                if (s >= 0 && s < 6 && f >= 0 && f < 20) {
+                    lastString = s; lastFret = f;
+                    hit(OPEN[s] + f);
+                    invalidate();
+                }
+            }
+            return true;
+        }
+    }
+
+    // ---------- Entrenador: cascada y partitura ----------
+    class Trainer extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rect = new RectF();
+        final int[] diat = {0,0,1,1,2,3,3,4,4,5,5,6};
+
+        Trainer() { super(MainActivity.this); }
+
+        void label(Canvas c, String t, float x, float y, float size, int color) {
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setColor(color);
+            p.setTextSize(size);
+            c.drawText(t, x, y, p);
+        }
+
+        void panel(Canvas c, float l, float t, float r, float b) {
+            rect.set(l, t, r, b);
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(PANEL);
+            c.drawRoundRect(rect, dp(12), dp(12), p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(1));
+            p.setColor(BORDER);
+            c.drawRoundRect(rect, dp(12), dp(12), p);
+            p.setStyle(Paint.Style.FILL);
+        }
+
+        int note(int i) { return i == 0 ? target : upcoming[i - 1]; }
+
+        @Override protected void onDraw(Canvas c) {
+            float W = getWidth(), H = getHeight(), gap = dp(6);
+            float split = display == 3 ? W * .45f : W;
+            float phase = Math.min(1, (SystemClock.uptimeMillis() - beatStart) / (60000f / bpm));
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+
+            if (display == 1 || display == 3) {
+                float right = display == 3 ? split - gap / 2 : W;
+                panel(c, 0, 0, right, H);
+                c.save();
+                c.clipRect(rect);
+                float lw = right / 12f, hitY = H * .82f;
+                for (int i = 0; i < 12; i++) {
+                    boolean sharp = i == 1 || i == 3 || i == 6 || i == 8 || i == 10;
+                    if (sharp) { p.setColor(0x26000000); c.drawRect(i * lw, 0, (i + 1) * lw, H, p); }
+                    if (i > 0) { p.setColor(0x1FFFFFFF); p.setStrokeWidth(dp(1)); c.drawLine(i * lw, 0, i * lw, H, p); }
+                    label(c, pitch(i), (i + .5f) * lw, H * .95f, Math.min(lw * .32f, dp(11)), i == target % 12 ? ACCENT : MUTED);
+                }
+                p.setColor(0x3314B8A6);
+                c.drawRect(0, hitY - dp(6), right, hitY + dp(6), p);
+                p.setColor(ACCENT);
+                p.setStrokeWidth(dp(2.5f));
+                c.drawLine(0, hitY, right, hitY, p);
+                for (int i = 3; i >= 0; i--) {
+                    int n = note(i);
+                    float x = (n % 12 + .5f) * lw, y = hitY + (phase - i - 1) * H * .23f;
+                    float bw = Math.min(lw * .42f, dp(26)), bh = dp(12);
+                    int col = i == 0 ? ACCENT : 0xFF3B5B8C;
+                    rect.set(x - bw, y - bh, x + bw, y + bh);
+                    p.setShader(new LinearGradient(0, y - bh, 0, y + bh, lighten(col, .25f), col, Shader.TileMode.CLAMP));
+                    c.drawRoundRect(rect, dp(6), dp(6), p);
+                    p.setShader(null);
+                    label(c, name(n), x, y + dp(4), dp(11), Color.WHITE);
+                }
+                c.restore();
+            }
+
+            if (display == 2 || display == 3) {
+                float left = display == 3 ? split + gap / 2 : 0;
+                panel(c, left, 0, W, H);
+                c.save();
+                c.clipRect(rect);
+                float space = H / 15f, bottom = H * .68f;
+                float startX = left + dp(70), right = W - dp(12), span = (right - startX) / 5f;
+                p.setColor(0xFFCBD5E1);
+                p.setStrokeWidth(dp(1.2f));
+                for (int i = 0; i < 5; i++) c.drawLine(left + dp(12), bottom - i * space, right, bottom - i * space, p);
+                label(c, "𝄞", left + dp(32), bottom + space * .9f, space * 6f, TEXT);
+                p.setColor(0x2214B8A6);
+                c.drawRect(startX - dp(14), 0, startX + dp(14), H, p);
+                p.setColor(0x9914B8A6);
+                p.setStrokeWidth(dp(1.5f));
+                c.drawLine(startX, 0, startX, H, p);
+                for (int i = 0; i < 4; i++) {
+                    int n = note(i) + 12;
+                    int step = (n / 12 - 1) * 7 + diat[n % 12] - (4 * 7 + 2);
+                    float y = bottom - step * space / 2, x = startX + (i + 1 - phase) * span;
+                    int col = i == 0 ? ACCENT : TEXT;
+                    p.setColor(TEXT);
+                    p.setStrokeWidth(dp(1.2f));
+                    for (int k = 10; k <= step; k += 2)
+                        c.drawLine(x - space * 1.1f, bottom - k * space / 2, x + space * 1.1f, bottom - k * space / 2, p);
+                    p.setColor(col);
+                    c.save();
+                    c.rotate(-20, x, y);
+                    rect.set(x - space * .65f, y - space * .45f, x + space * .65f, y + space * .45f);
+                    c.drawOval(rect, p);
+                    c.restore();
+                    p.setStrokeWidth(dp(1.6f));
+                    if (step < 4) c.drawLine(x + space * .6f, y, x + space * .6f, y - space * 3.2f, p);
+                    else c.drawLine(x - space * .6f, y, x - space * .6f, y + space * 3.2f, p);
+                    if (n % 12 == 1 || n % 12 == 3 || n % 12 == 6 || n % 12 == 8 || n % 12 == 10)
+                        label(c, "♯", x - space * 1.5f, y + space * .5f, space * 1.6f, col);
+                    label(c, name(note(i)), x, H * .94f, dp(11), i == 0 ? ACCENT : MUTED);
+                }
+                c.restore();
+            }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        clock.removeCallbacksAndMessages(null);
+        stopListening();
+        super.onDestroy();
+        if (pool != null) pool.release();
+    }
 }
