@@ -427,7 +427,8 @@ public class MainActivity extends Activity {
         if (!onset) return;
         board.invalidate();
         String c = (cents >= 0 ? "+" : "") + Math.round(cents) + "¢";
-        played.setText("🎤 " + name(n) + "  ·  " + c);
+        double hz = 440 * Math.pow(2, (n - 69 + cents / 100.0) / 12.0);
+        played.setText("🎤 " + name(n) + "  ·  " + String.format(Locale.US, "%.1f Hz", hz) + "  ·  " + c);
         if (n == lastAccepted && !attack) return; // misma nota aún sonando: no cuenta otra vez
         lastAccepted = n;
         if (quiz) {
@@ -454,7 +455,8 @@ public class MainActivity extends Activity {
             AudioRecord rec;
             try {
                 int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                rec = new AudioRecord(MediaRecorder.AudioSource.MIC, SR, AudioFormat.CHANNEL_IN_MONO,
+                // VOICE_RECOGNITION desactiva el filtrado de voz del teléfono, que borra los graves de la guitarra
+                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SR, AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT, Math.max(min, N * 4));
                 if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); fail(); return; }
                 rec.startRecording();
@@ -532,13 +534,24 @@ public class MainActivity extends Activity {
         }
         int tau = -1;
         for (int t = Math.max(2, sr / 1400); t < w - 1; t++) {
-            if (d[t] < 0.15f) {
+            if (d[t] < 0.12f) {
                 while (t + 1 < w - 1 && d[t + 1] < d[t]) t++;
                 tau = t;
                 break;
             }
         }
         if (tau < 0) return -1;
+        // Corrección de octava: si en el doble del periodo hay un valle mucho más profundo,
+        // el detector se quedó con un armónico (una octava arriba) y el periodo real es el largo.
+        // Solo se aplica si el primer valle es dudoso (no muy profundo), para no bajar notas agudas limpias.
+        for (int k = 0; k < 2; k++) {
+            if (d[tau] < 0.05f) break;
+            int t2 = tau * 2;
+            if (t2 + 3 >= w - 1) break;
+            int best = t2;
+            for (int t = t2 - 3; t <= t2 + 3; t++) if (d[t] < d[best]) best = t;
+            if (d[best] < d[tau] * 0.5f) tau = best; else break;
+        }
         float a = d[tau - 1], b = d[tau], c = d[tau + 1], den = a + c - 2 * b;
         float shift = den != 0 ? .5f * (a - c) / den : 0;
         return sr / (tau + shift);
