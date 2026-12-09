@@ -78,6 +78,11 @@ public class MainActivity extends Activity {
     TextView editZoneChip, allZoneChip;
     int practiceScale = 0, seqPos = 0;
     boolean practiceRun = false;
+    // Partitura sin nombres: hay que leer la nota en el pentagrama
+    boolean hideNames = false;
+
+    /** Nombre de la nota pedida, o un texto neutro si se lee solo en la partitura. */
+    String targetText() { return hideNames && (display == 2 || display == 3) ? "la nota de la partitura" : name(target); }
 
     ArrayAdapter<String> keyAdapter;
     final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>();
@@ -512,6 +517,15 @@ public class MainActivity extends Activity {
             board.invalidate();
             trainer.invalidate();
         });
+        TextView namesChip = chip("Con nombres");
+        controls.addView(namesChip, cell(0));
+        namesChip.setOnClickListener(v -> {
+            hideNames = !hideNames;
+            namesChip.setText(hideNames ? "Sin nombres" : "Con nombres");
+            styleChip(namesChip, hideNames);
+            if (quiz) status.setText("Ubica " + targetText() + practiceLabel() + "  ·  " + score + "/" + attempts);
+            trainer.invalidate();
+        });
         TextView hold = chip("Espera");
         styleChip(hold, true);
         controls.addView(hold, cell(0));
@@ -620,7 +634,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : practiceNote();
         upcoming[3] = practiceNote();
         beatStart = SystemClock.uptimeMillis();
-        status.setText("Ubica " + name(target) + practiceLabel()
+        status.setText("Ubica " + targetText() + practiceLabel()
                 + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak + "  ·  " + bpm + " BPM");
     }
 
@@ -639,7 +653,7 @@ public class MainActivity extends Activity {
         if (quiz) {
             attempts++;
             if (n == target) { score++; streak++; next(); }
-            else { streak = 0; status.setText("Intenta otra vez: " + name(target) + "  ·  " + score + "/" + attempts); }
+            else { streak = 0; status.setText("Intenta otra vez: " + targetText() + "  ·  " + score + "/" + attempts); }
         } else status.setText(name(n) + "  ·  " + hz);
     }
 
@@ -723,7 +737,7 @@ public class MainActivity extends Activity {
         listener = new Listener();
         listener.start();
         if (mode == M_FIND) return; // conserva la pregunta en pantalla
-        status.setText(quiz ? "Escuchando… toca " + name(target) : "Escuchando… toca una nota en tu guitarra");
+        status.setText(quiz ? "Escuchando… toca " + targetText() : "Escuchando… toca una nota en tu guitarra");
     }
 
     void stopListening() {
@@ -757,7 +771,7 @@ public class MainActivity extends Activity {
             attempts++;
             boolean ok = exactOctave ? n == target : n % 12 == target % 12;
             if (ok) { score++; streak++; next(); }
-            else { streak = 0; status.setText("Escuché " + name(n) + " · busca " + name(target) + "  ·  " + score + "/" + attempts); }
+            else { streak = 0; status.setText("Escuché " + name(n) + " · busca " + targetText() + "  ·  " + score + "/" + attempts); }
         } else if (mode == M_INTERVALS) status.setText("Escuché " + name(n) + " = " + INTERVALS[semis(root, n)] + " de " + pitch(root) + "  ·  " + c);
         else status.setText("Escuché " + name(n) + "  ·  " + c);
     }
@@ -1343,7 +1357,7 @@ public class MainActivity extends Activity {
                     }
                     if (n % 12 == 1 || n % 12 == 3 || n % 12 == 6 || n % 12 == 8 || n % 12 == 10)
                         drawSharp(c, x - space * 1.55f, y, space, col);
-                    label(c, name(sounding), x, H * .965f, Math.min(dp(11), H * .065f), i == 0 ? ACCENT : MUTED);
+                    if (!hideNames) label(c, name(sounding), x, H * .965f, Math.min(dp(11), H * .065f), i == 0 ? ACCENT : MUTED);
                 }
                 c.restore();
             }
