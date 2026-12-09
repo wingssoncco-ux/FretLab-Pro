@@ -48,6 +48,11 @@ public class MainActivity extends Activity {
     static final String[] ZONE_NAMES = {"Todo el mástil","Abierta 0–4","V 5–8","VII 7–10","IX 9–12","XII 12–15","XV 15–19"};
     static final int[][] ZONES = {{0, 19}, {0, 4}, {5, 8}, {7, 10}, {9, 12}, {12, 15}, {15, 19}};
 
+    // Qué notas pide la práctica (respecto al TONO)
+    static final String[] PRACTICE_SCALES = {"Todas las notas", "Escala mayor", "Escala menor", "Pentatónica"};
+    static final String[] SCALE_SHORT = {"", "mayor", "menor", "pentatónica"};
+    static final int[][] SCALE_SETS = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, {0, 2, 4, 5, 7, 9, 11}, {0, 2, 3, 5, 7, 8, 10}, {0, 3, 5, 7, 10}};
+
     // Paleta
     static final int BG_TOP = 0xFF111A2E, BG_BOTTOM = 0xFF0A0F1C;
     static final int PANEL = 0xFF131C2E, CHIP = 0xFF1E293B, BORDER = 0xFF2C3B55;
@@ -71,7 +76,11 @@ public class MainActivity extends Activity {
     int level = 0;
     int qRoot = -1, qRootString = -1, qRootFret = -1, qInterval = 0, qTarget = -1, qId = 0;
     boolean revealing = false;
-    int zone = 0;
+    int zone = 0, zLo = 0, zHi = 19, dragFrom = -1; // zone = -1: zona personalizada
+    boolean editingZone = false;
+    TextView editZoneChip;
+    int practiceScale = 0, seqPos = 0;
+    boolean practiceRun = false;
 
     ArrayAdapter<String> keyAdapter;
     final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>(), zoneChips = new ArrayList<>();
@@ -98,8 +107,11 @@ public class MainActivity extends Activity {
     static int semis(int from, int to) { return ((to - from) % 12 + 12) % 12; }
 
     // ---------- Zonas ----------
-    int zoneLo() { return ZONES[zone][0]; }
-    int zoneHi() { return ZONES[zone][1]; }
+    int zoneLo() { return zLo; }
+    int zoneHi() { return zHi; }
+    boolean zoneActive() { return zLo > 0 || zHi < 19; }
+    String zoneLabel() { return zone >= 0 ? ZONE_NAMES[zone] : "trastes " + zLo + "–" + zHi; }
+    String zoneShort() { return zone >= 0 ? ZONE_NAMES[zone].split(" ")[0] : zLo + "–" + zHi; }
     boolean fretInZone(int f) { return f >= zoneLo() && f <= zoneHi(); }
     /** ¿Se puede tocar la nota n dentro de la zona en alguna cuerda? */
     boolean noteInZone(int n) {
@@ -110,13 +122,69 @@ public class MainActivity extends Activity {
     int zoneNote() { return OPEN[random.nextInt(6)] + zoneLo() + random.nextInt(zoneHi() - zoneLo() + 1); }
 
     void setZone(int z) {
-        zone = z;
-        select(zoneChips, z);
+        setZoneRange(ZONES[z][0], ZONES[z][1]);
+        setEditingZone(false);
+        zoneChanged();
+    }
+
+    /** Fija la zona a un rango libre de trastes; si coincide con una posición fija, la marca. */
+    void setZoneRange(int lo, int hi) {
+        lo = Math.max(0, Math.min(19, lo));
+        hi = Math.max(lo, Math.min(19, hi));
+        zLo = lo; zHi = hi; zone = -1;
+        for (int i = 0; i < ZONES.length; i++) if (ZONES[i][0] == lo && ZONES[i][1] == hi) zone = i;
+    }
+
+    /** Desplaza la zona un traste sin cambiar su ancho. */
+    void shiftZone(int d) {
+        int w = zHi - zLo, lo = Math.max(0, Math.min(19 - w, zLo + d));
+        setZoneRange(lo, lo + w);
+        zoneChanged();
+    }
+
+    void setEditingZone(boolean on) {
+        editingZone = on;
+        dragFrom = -1;
+        if (editZoneChip != null) styleChip(editZoneChip, on);
+        if (on) {
+            setOptionsOpen(false);
+            status.setText("✎ Arrastra sobre el diapasón de un traste a otro para marcar tu zona");
+        }
+        board.invalidate();
+    }
+
+    void zoneChanged() {
+        select(zoneChips, zone); // zona personalizada: ninguna posición fija marcada
         refreshOptionsChip();
-        if (mode == M_PRACTICE) { Arrays.fill(upcoming, 0); next(); }
+        if (mode == M_PRACTICE) restartPractice();
         else if (mode == M_FIND) nextInterval();
+        else status.setText("Zona: " + zoneLabel());
         board.invalidate();
         trainer.invalidate();
+    }
+
+    void restartPractice() { Arrays.fill(upcoming, 0); seqPos = 0; next(); }
+
+    boolean inScale(int n) {
+        for (int a : SCALE_SETS[practiceScale]) if (semis(root, n) == a) return true;
+        return false;
+    }
+
+    /** Siguiente nota pedida: de la escala elegida, dentro de la zona; al azar o subiendo y bajando. */
+    int practiceNote() {
+        List<Integer> cands = new ArrayList<>();
+        for (int n = 40; n <= 83; n++) if (noteInZone(n) && inScale(n)) cands.add(n);
+        if (cands.isEmpty()) return zoneNote();
+        if (!practiceRun) return cands.get(random.nextInt(cands.size()));
+        int k = cands.size();
+        if (k == 1) return cands.get(0);
+        int p = seqPos++ % (2 * k - 2);
+        return cands.get(p < k ? p : 2 * k - 2 - p);
+    }
+
+    String practiceLabel() {
+        return (practiceScale > 0 ? " · " + pitch(root) + " " + SCALE_SHORT[practiceScale] : "")
+                + (zoneActive() ? " en " + zoneLabel() : "");
     }
 
     /** Color por familia de intervalo: 3as doradas, 5as azules, 7as rosas… */
@@ -302,6 +370,38 @@ public class MainActivity extends Activity {
             zc.setOnClickListener(v -> setZone(z));
         }
         select(zoneChips, 0);
+        editZoneChip = chip("✎ Personalizar");
+        zoneRow.addView(editZoneChip, cell(0));
+        editZoneChip.setOnClickListener(v -> setEditingZone(!editingZone));
+        TextView left = chip("◀");
+        zoneRow.addView(left, cell(0));
+        left.setOnClickListener(v -> shiftZone(-1));
+        TextView rightShift = chip("▶");
+        zoneRow.addView(rightShift, cell(0));
+        rightShift.setOnClickListener(v -> shiftZone(1));
+
+        // Fila de práctica: qué notas se piden y en qué orden
+        LinearLayout practiceRow = scrollRow(optionsPanel);
+        practiceRow.addView(caption("PRÁCTICA"));
+        TextView scaleChip = chip(PRACTICE_SCALES[0]);
+        practiceRow.addView(scaleChip, cell(0));
+        scaleChip.setOnClickListener(v -> {
+            practiceScale = (practiceScale + 1) % PRACTICE_SCALES.length;
+            scaleChip.setText(PRACTICE_SCALES[practiceScale]);
+            styleChip(scaleChip, practiceScale > 0);
+            if (mode == M_PRACTICE) restartPractice();
+        });
+        TextView orderChip = chip("Al azar");
+        practiceRow.addView(orderChip, cell(0));
+        orderChip.setOnClickListener(v -> {
+            practiceRun = !practiceRun;
+            orderChip.setText(practiceRun ? "Sube y baja" : "Al azar");
+            styleChip(orderChip, practiceRun);
+            if (mode == M_PRACTICE) restartPractice();
+        });
+        TextView startPractice = chip("▶ Practicar");
+        practiceRow.addView(startPractice, cell(0));
+        startPractice.setOnClickListener(v -> { setMode(M_PRACTICE); setOptionsOpen(false); });
 
         // Fila 2: tono, etiquetas, nivel de intervalos y octava
         LinearLayout row2 = scrollRow(optionsPanel);
@@ -337,8 +437,10 @@ public class MainActivity extends Activity {
         keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(AdapterView<?> p) {}
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                boolean changed = root != pos;
                 root = pos;
                 refreshOptionsChip();
+                if (changed && mode == M_PRACTICE && practiceScale > 0) restartPractice();
                 if (board != null) board.invalidate();
             }
         });
@@ -451,9 +553,10 @@ public class MainActivity extends Activity {
 
     void refreshOptionsChip() {
         if (optionsChip == null) return;
-        boolean usesKey = mode >= 1 && mode <= 5 || mode == M_INTERVALS || labelIntervals && mode == 0;
+        boolean usesKey = mode >= 1 && mode <= 5 || mode == M_INTERVALS || labelIntervals && mode == 0
+                || mode == M_PRACTICE && practiceScale > 0;
         optionsChip.setText("☰ " + MODES[mode] + (usesKey ? " · " + pitch(root) : "")
-                + (zone != 0 ? " · " + ZONE_NAMES[zone].split(" ")[0] : ""));
+                + (zoneActive() ? " · " + zoneShort() : ""));
     }
 
     void setMode(int k) {
@@ -498,11 +601,11 @@ public class MainActivity extends Activity {
 
     void next() {
         // Las notas pedidas salen solo de posiciones dentro de la zona elegida
-        target = upcoming[0] >= 40 ? upcoming[0] : zoneNote();
-        for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : zoneNote();
-        upcoming[3] = zoneNote();
+        target = upcoming[0] >= 40 ? upcoming[0] : practiceNote();
+        for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : practiceNote();
+        upcoming[3] = practiceNote();
         beatStart = SystemClock.uptimeMillis();
-        status.setText("Ubica " + name(target) + (zone != 0 ? " en " + ZONE_NAMES[zone] : "")
+        status.setText("Ubica " + name(target) + practiceLabel()
                 + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak + "  ·  " + bpm + " BPM");
     }
 
@@ -532,7 +635,7 @@ public class MainActivity extends Activity {
         int[] choices = LEVELS[level];
         // Con "Todo el mástil" la raíz cae entre los trastes 0 y 12, como antes;
         // con una zona, la raíz y la respuesta tienen que estar dentro de ella.
-        int lo = zoneLo(), hi = zone == 0 ? 12 : zoneHi();
+        int lo = zoneLo(), hi = zoneActive() ? zoneHi() : 12;
         boolean found = false;
         for (int tries = 0; tries < 400 && !found; tries++) {
             boolean anywhere = tries >= 300; // red de seguridad: nunca quedarse sin pregunta
@@ -838,7 +941,7 @@ public class MainActivity extends Activity {
             p.setTextSize(Math.min(w * .36f, h * .38f));
             for (int f = 0; f < 20; f++) {
                 boolean sel = f == lastFret;
-                p.setColor(sel ? GOLD : !fretInZone(f) ? 0xFF475569 : zone != 0 ? ACCENT : isMarker(f) ? TEXT : MUTED);
+                p.setColor(sel ? GOLD : !fretInZone(f) ? 0xFF475569 : zoneActive() ? ACCENT : isMarker(f) ? TEXT : MUTED);
                 c.drawText("" + f, (f + .5f) * w, h * .62f, p);
             }
 
@@ -901,14 +1004,14 @@ public class MainActivity extends Activity {
             }
 
             // Zona activa: oscurece el resto del mástil y enmarca la zona
-            if (zone != 0) {
+            if (zoneActive() || editingZone) {
                 float zl = zoneLo() * w, zr = (zoneHi() + 1) * w;
                 p.setColor(0xB30A0F1C);
                 if (zl > 0) c.drawRect(0, top - u * .05f, zl, bot + u * .05f, p);
                 if (zr < W) c.drawRect(zr, top - u * .05f, W, bot + u * .05f, p);
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(u * .07f);
-                p.setColor(ACCENT);
+                p.setStrokeWidth(u * (editingZone ? .1f : .07f));
+                p.setColor(editingZone ? GOLD : ACCENT);
                 rect.set(zl + u * .04f, top - u * .04f, zr - u * .04f, bot + u * .04f);
                 c.drawRoundRect(rect, u * .2f, u * .2f, p);
                 p.setStyle(Paint.Style.FILL);
@@ -967,6 +1070,21 @@ public class MainActivity extends Activity {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             int a = e.getActionMasked();
+            if (editingZone) {
+                // Modo personalizar: arrastrar de un traste a otro marca la zona
+                int f = Math.max(0, Math.min(19, (int) (e.getX() * 20 / getWidth())));
+                if (a == MotionEvent.ACTION_DOWN) dragFrom = f;
+                if (dragFrom >= 0 && (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE || a == MotionEvent.ACTION_UP)) {
+                    setZoneRange(Math.min(dragFrom, f), Math.max(dragFrom, f));
+                    status.setText("✎ Zona: " + zoneLabel());
+                    invalidate();
+                }
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    setEditingZone(false);
+                    zoneChanged();
+                }
+                return true;
+            }
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 int i = e.getActionIndex();
                 int f = (int) (e.getX(i) * 20 / getWidth()), s = (int) (e.getY(i) * 7 / getHeight()) - 1;
