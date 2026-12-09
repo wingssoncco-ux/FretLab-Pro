@@ -33,22 +33,41 @@ public class MainActivity extends Activity {
     static final String[] US = {"C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"};
     static final int[] MARKERS = {3, 5, 7, 9, 12, 15, 17, 19};
 
+    // Modos: 0-5 escalas/acordes, 6 práctica de notas, 7 mapa de intervalos, 8 encontrar intervalos
+    static final String[] MODES = {"Explorar","Mayor","Menor","Pentatónica","Acorde M","Acorde m","Práctica","Intervalos","Encontrar"};
+    static final int M_PRACTICE = 6, M_INTERVALS = 7, M_FIND = 8;
+
+    // Intervalos
+    static final String[] INTERVALS = {"1","♭2","2","♭3","3","4","♭5","5","♭6","6","♭7","7"};
+    static final String[] INTERVAL_NAMES = {"unísono","2ª menor","2ª mayor","3ª menor","3ª mayor","4ª justa",
+            "tritono","5ª justa","6ª menor","6ª mayor","7ª menor","7ª mayor","octava"};
+    static final int[][] LEVELS = {{3, 4, 7}, {3, 4, 5, 7, 8, 9, 10, 11}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
+    static final String[] LEVEL_NAMES = {"3as y 5as", "+ 4as, 6as, 7as", "Todos"};
+
     // Paleta
     static final int BG_TOP = 0xFF111A2E, BG_BOTTOM = 0xFF0A0F1C;
     static final int PANEL = 0xFF131C2E, CHIP = 0xFF1E293B, BORDER = 0xFF2C3B55;
     static final int TEXT = 0xFFE2E8F0, MUTED = 0xFF94A3B8;
     static final int ACCENT = 0xFF14B8A6, ACCENT_DARK = 0xFF0F766E;
     static final int GOLD = 0xFFFFD166, INK = 0xFF0B1120, NOTE = 0xFF33476B;
-    static final int VIOLET = 0xFF8B5CF6, RED = 0xFFF87171;
+    static final int VIOLET = 0xFF8B5CF6, RED = 0xFFF87171, GREEN = 0xFF22C55E;
     static final int REQ_MIC = 7;
 
     SoundPool pool; int[] sounds = new int[84];
-    Board board; Trainer trainer; Tuner tuner; TextView status, played, bpmLabel, micChip;
+    Board board; Trainer trainer; Tuner tuner; TextView status, played, bpmLabel, micChip, optionsChip;
+    LinearLayout optionsPanel;
+    Spinner keys;
     // Escucha por micrófono
     Listener listener;
     boolean wantListen = false, exactOctave = true;
     int heard = -1, lastAccepted = -1;
     float heardCents = 0;
+    // Intervalos
+    boolean labelIntervals = false;
+    int level = 0;
+    int qRoot = -1, qRootString = -1, qRootFret = -1, qInterval = 0, qTarget = -1, qId = 0;
+    boolean revealing = false;
+
     ArrayAdapter<String> keyAdapter;
     final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>();
     int lastString = -1, lastFret = -1;
@@ -69,6 +88,22 @@ public class MainActivity extends Activity {
     static int lighten(int c, float t) {
         int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
         return Color.argb(Color.alpha(c), (int) (r + (255 - r) * t), (int) (g + (255 - g) * t), (int) (b + (255 - b) * t));
+    }
+    static boolean isLight(int c) { return (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000 > 170; }
+    static int semis(int from, int to) { return ((to - from) % 12 + 12) % 12; }
+
+    /** Color por familia de intervalo: 3as doradas, 5as azules, 7as rosas… */
+    static int intervalColor(int iv) {
+        switch (iv) {
+            case 0: return ACCENT;
+            case 1: case 2: return 0xFF64748B;
+            case 3: case 4: return GOLD;
+            case 5: return 0xFF16A34A;
+            case 6: return 0xFFDC2626;
+            case 7: return 0xFF3B82F6;
+            case 8: case 9: return 0xFFF97316;
+            default: return 0xFFEC4899;
+        }
     }
 
     // ---------- Estilo de controles ----------
@@ -114,6 +149,16 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    /** Fila que se desplaza en horizontal si no cabe en pantalla. */
+    LinearLayout scrollRow(LinearLayout parent) {
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout r = row();
+        hs.addView(r);
+        parent.addView(hs, new LinearLayout.LayoutParams(-1, -2));
+        return r;
+    }
+
     LinearLayout.LayoutParams cell(float weight) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(weight > 0 ? 0 : -2, -2, weight);
         int m = (int) dp(3);
@@ -148,7 +193,7 @@ public class MainActivity extends Activity {
         int pad = (int) dp(10);
         base.setPadding(pad, (int) dp(6), pad, (int) dp(8));
 
-        // Cabecera: título, estado y nota tocada
+        // Cabecera (siempre visible): título, estado, afinador, micrófono, nota y botón de opciones
         LinearLayout header = row();
         TextView title = new TextView(this);
         SpannableString ss = new SpannableString("FretLab Pro");
@@ -167,7 +212,6 @@ public class MainActivity extends Activity {
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setText("Explorar · toca cualquier traste");
         header.addView(status, cell(1));
-        // Escucha: afinador, botón de micrófono y criterio de octava
         tuner = new Tuner();
         tuner.setVisibility(View.GONE);
         LinearLayout.LayoutParams tulp = cell(0);
@@ -177,12 +221,6 @@ public class MainActivity extends Activity {
         micChip = chip("🎤 Escuchar");
         header.addView(micChip, cell(0));
         micChip.setOnClickListener(v -> toggleListening());
-        TextView octave = chip("Octava exacta");
-        header.addView(octave, cell(0));
-        octave.setOnClickListener(v -> {
-            exactOctave = !exactOctave;
-            octave.setText(exactOctave ? "Octava exacta" : "Cualquier octava");
-        });
         played = new TextView(this);
         played.setTextColor(GOLD);
         played.setTextSize(14);
@@ -195,28 +233,41 @@ public class MainActivity extends Activity {
         played.setBackground(pg);
         played.setText("♪ —");
         header.addView(played, cell(0));
+        optionsChip = chip("☰ Explorar");
+        header.addView(optionsChip, cell(0));
+        optionsChip.setOnClickListener(v -> setOptionsOpen(optionsPanel.getVisibility() != View.VISIBLE));
         base.addView(header);
 
-        // Fila de modos + tonalidad
-        LinearLayout bar = row();
+        // Panel de opciones plegable
+        optionsPanel = new LinearLayout(this);
+        optionsPanel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable og = new GradientDrawable();
+        og.setCornerRadius(dp(14));
+        og.setColor(PANEL);
+        og.setStroke((int) dp(1), BORDER);
+        optionsPanel.setBackground(og);
+        optionsPanel.setPadding((int) dp(6), (int) dp(4), (int) dp(6), (int) dp(4));
+        optionsPanel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams oplp = new LinearLayout.LayoutParams(-1, -2);
+        oplp.topMargin = (int) dp(4);
+        base.addView(optionsPanel, oplp);
+
+        // Fila 1: modos
+        LinearLayout bar = scrollRow(optionsPanel);
         bar.addView(caption("MODO"));
-        String[] labels = {"Explorar","Mayor","Menor","Pentatónica","Acorde M","Acorde m","Práctica"};
-        for (int i = 0; i < labels.length; i++) {
+        for (int i = 0; i < MODES.length; i++) {
             final int k = i;
-            TextView bt = chip(labels[i]);
+            TextView bt = chip(MODES[i]);
             modeChips.add(bt);
-            bar.addView(bt, cell(1));
-            bt.setOnClickListener(v -> {
-                mode = k;
-                quiz = k == 6;
-                select(modeChips, k);
-                if (quiz) next(); else status.setText(labels[k]);
-                board.invalidate();
-            });
+            bar.addView(bt, cell(0));
+            bt.setOnClickListener(v -> { setMode(k); setOptionsOpen(false); });
         }
         select(modeChips, 0);
-        bar.addView(caption("TONO"));
-        Spinner keys = new Spinner(this);
+
+        // Fila 2: tono, etiquetas, nivel de intervalos y octava
+        LinearLayout row2 = scrollRow(optionsPanel);
+        row2.addView(caption("TONO"));
+        keys = new Spinner(this);
         keyAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, new ArrayList<>(Arrays.asList(NOTES))) {
             @Override public View getView(int pos, View cv, ViewGroup parent) {
                 TextView v = (TextView) super.getView(pos, cv, parent);
@@ -243,33 +294,55 @@ public class MainActivity extends Activity {
         keys.setPadding((int) dp(8), 0, (int) dp(8), 0);
         LinearLayout.LayoutParams klp = cell(0);
         klp.width = (int) dp(72);
-        bar.addView(keys, klp);
+        row2.addView(keys, klp);
         keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(AdapterView<?> p) {}
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 root = pos;
+                refreshOptionsChip();
                 if (board != null) board.invalidate();
             }
         });
-        base.addView(bar);
+        row2.addView(caption("ETIQUETAS"));
+        TextView labelsChip = chip("Notas");
+        row2.addView(labelsChip, cell(0));
+        labelsChip.setOnClickListener(v -> {
+            labelIntervals = !labelIntervals;
+            labelsChip.setText(labelIntervals ? "Intervalos" : "Notas");
+            styleChip(labelsChip, labelIntervals);
+            refreshOptionsChip();
+            board.invalidate();
+        });
+        row2.addView(caption("NIVEL"));
+        TextView levelChip = chip(LEVEL_NAMES[0]);
+        row2.addView(levelChip, cell(0));
+        levelChip.setOnClickListener(v -> {
+            level = (level + 1) % LEVELS.length;
+            levelChip.setText(LEVEL_NAMES[level]);
+            if (mode == M_FIND) nextInterval();
+        });
+        TextView octave = chip("Octava exacta");
+        row2.addView(octave, cell(0));
+        octave.setOnClickListener(v -> {
+            exactOctave = !exactOctave;
+            octave.setText(exactOctave ? "Octava exacta" : "Cualquier octava");
+        });
 
-        // Fila de vistas, nomenclatura, espera y tempo
-        LinearLayout controls = row();
+        // Fila 3: vistas, nomenclatura, espera y tempo
+        LinearLayout controls = scrollRow(optionsPanel);
         controls.addView(caption("VISTA"));
         String[] views = {"Diapasón","Cascada","Partitura","Combinado"};
         for (int j = 0; j < views.length; j++) {
             final int d = j;
             TextView b2 = chip(views[j]);
             viewChips.add(b2);
-            controls.addView(b2, cell(1));
+            controls.addView(b2, cell(0));
             b2.setOnClickListener(v -> {
                 display = d;
                 select(viewChips, d);
                 trainer.setVisibility(d == 0 ? View.GONE : View.VISIBLE);
-                if (d != 0) { quiz = true; mode = 6; next(); }
-                else { quiz = false; mode = 0; status.setText("Explorar"); }
-                select(modeChips, mode);
-                board.invalidate();
+                setMode(d != 0 ? M_PRACTICE : 0);
+                setOptionsOpen(false);
             });
         }
         select(viewChips, 0);
@@ -279,6 +352,7 @@ public class MainActivity extends Activity {
             american = !american;
             lang.setText(american ? "C D E" : "Do Re Mi");
             keyAdapter.notifyDataSetChanged();
+            refreshOptionsChip();
             board.invalidate();
             trainer.invalidate();
         });
@@ -299,7 +373,7 @@ public class MainActivity extends Activity {
         speed.setProgressTintList(ColorStateList.valueOf(ACCENT));
         speed.setThumbTintList(ColorStateList.valueOf(ACCENT));
         speed.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
-        controls.addView(speed, new LinearLayout.LayoutParams((int) dp(120), -2));
+        controls.addView(speed, new LinearLayout.LayoutParams((int) dp(140), -2));
         speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar s) {}
             public void onStopTrackingTouch(SeekBar s) {}
@@ -308,7 +382,6 @@ public class MainActivity extends Activity {
                 bpmLabel.setText(bpm + " BPM");
             }
         });
-        base.addView(controls);
 
         trainer = new Trainer();
         LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(-1, 0, 1);
@@ -330,6 +403,36 @@ public class MainActivity extends Activity {
                 clock.postDelayed(this, 16);
             }
         });
+    }
+
+    void setOptionsOpen(boolean open) {
+        optionsPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        styleChip(optionsChip, open);
+    }
+
+    void refreshOptionsChip() {
+        if (optionsChip == null) return;
+        boolean usesKey = mode >= 1 && mode <= 5 || mode == M_INTERVALS || labelIntervals && mode == 0;
+        optionsChip.setText("☰ " + MODES[mode] + (usesKey ? " · " + pitch(root) : ""));
+    }
+
+    void setMode(int k) {
+        mode = k;
+        quiz = k == M_PRACTICE;
+        revealing = false;
+        qId++;
+        if (k != M_PRACTICE && display != 0) {
+            display = 0;
+            select(viewChips, 0);
+            trainer.setVisibility(View.GONE);
+        }
+        select(modeChips, k);
+        if (k == M_PRACTICE) next();
+        else if (k == M_INTERVALS) status.setText("Intervalos desde " + pitch(root) + " · toca una nota para hacerla raíz");
+        else if (k == M_FIND) { score = 0; attempts = 0; streak = 0; nextInterval(); }
+        else status.setText(MODES[k]);
+        refreshOptionsChip();
+        board.invalidate();
     }
 
     void buildSounds() {
@@ -365,11 +468,61 @@ public class MainActivity extends Activity {
         String hz = String.format(Locale.US, "%.2f Hz", 440 * Math.pow(2, (n - 69) / 12.0));
         played.setText("♪ " + name(n) + "  ·  C" + (lastString + 1) + " T" + lastFret + "  ·  " + hz);
         if (sounds[n] != 0) pool.play(sounds[n], .8f, .8f, 1, 0, 1);
+        if (mode == M_INTERVALS) {
+            root = n % 12;
+            keys.setSelection(root);
+            status.setText("Raíz " + name(n) + " · el mástil muestra los intervalos desde esta nota");
+            refreshOptionsChip();
+            return;
+        }
+        if (mode == M_FIND) { answerInterval(n); return; }
         if (quiz) {
             attempts++;
             if (n == target) { score++; streak++; next(); }
             else { streak = 0; status.setText("Intenta otra vez: " + name(target) + "  ·  " + score + "/" + attempts); }
         } else status.setText(name(n) + "  ·  " + hz);
+    }
+
+    // ---------- Práctica «Encontrar»: raíz + intervalo pedido ----------
+    void nextInterval() {
+        revealing = false;
+        qId++;
+        int[] choices = LEVELS[level];
+        for (int tries = 0; tries < 100; tries++) {
+            int s = random.nextInt(6), f = random.nextInt(13), iv = choices[random.nextInt(choices.length)];
+            int r = OPEN[s] + f;
+            if (r + iv > 83) continue; // el destino tiene que existir en el diapasón
+            qRootString = s; qRootFret = f; qRoot = r; qInterval = iv; qTarget = r + iv;
+            break;
+        }
+        lastString = -1; lastFret = -1;
+        status.setText("Raíz " + name(qRoot) + " → toca la " + INTERVAL_NAMES[qInterval] + " ↑  ·  "
+                + score + "/" + attempts + "  ·  Racha " + streak);
+        // Sin micrófono, la app hace sonar la raíz para entrenar el oído
+        if (!wantListen && sounds[qRoot] != 0) pool.play(sounds[qRoot], .8f, .8f, 1, 0, 1);
+        board.invalidate();
+    }
+
+    boolean isAnswer(int n) { return exactOctave ? n == qTarget : n % 12 == qTarget % 12; }
+
+    void answerInterval(int n) {
+        if (revealing || qRoot < 0) return;
+        attempts++;
+        boolean ok = isAnswer(n);
+        if (ok) {
+            score++; streak++;
+            status.setText("✓ ¡Correcto! " + INTERVAL_NAMES[qInterval] + " de " + name(qRoot) + " = " + name(qTarget)
+                    + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak);
+        } else {
+            streak = 0;
+            status.setText("✗ Tocaste " + name(n) + " (" + INTERVALS[semis(qRoot, n)] + ") · la " + INTERVAL_NAMES[qInterval]
+                    + " es " + name(qTarget) + "  ·  " + score + "/" + attempts);
+        }
+        // Muestra todas las posiciones correctas y pasa a la siguiente pregunta
+        revealing = true;
+        board.invalidate();
+        final int id = qId;
+        clock.postDelayed(() -> { if (mode == M_FIND && qId == id) nextInterval(); }, ok ? 1100 : 2200);
     }
 
     // ---------- Escucha de la guitarra real ----------
@@ -402,6 +555,7 @@ public class MainActivity extends Activity {
         heard = -1; lastAccepted = -1;
         listener = new Listener();
         listener.start();
+        if (mode == M_FIND) return; // conserva la pregunta en pantalla
         status.setText(quiz ? "Escuchando… toca " + name(target) : "Escuchando… toca una nota en tu guitarra");
     }
 
@@ -431,12 +585,14 @@ public class MainActivity extends Activity {
         played.setText("🎤 " + name(n) + "  ·  " + String.format(Locale.US, "%.1f Hz", hz) + "  ·  " + c);
         if (n == lastAccepted && !attack) return; // misma nota aún sonando: no cuenta otra vez
         lastAccepted = n;
-        if (quiz) {
+        if (mode == M_FIND) answerInterval(n);
+        else if (quiz) {
             attempts++;
             boolean ok = exactOctave ? n == target : n % 12 == target % 12;
             if (ok) { score++; streak++; next(); }
             else { streak = 0; status.setText("Escuché " + name(n) + " · busca " + name(target) + "  ·  " + score + "/" + attempts); }
-        } else status.setText("Escuché " + name(n) + "  ·  " + c);
+        } else if (mode == M_INTERVALS) status.setText("Escuché " + name(n) + " = " + INTERVALS[semis(root, n)] + " de " + pitch(root) + "  ·  " + c);
+        else status.setText("Escuché " + name(n) + "  ·  " + c);
     }
 
     /** Silencio: la siguiente nota, aunque sea la misma, cuenta como nueva. */
@@ -610,7 +766,7 @@ public class MainActivity extends Activity {
     // ---------- Diapasón ----------
     class Board extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        final int[][] sets = {{}, {0,2,4,5,7,9,11}, {0,2,3,5,7,8,10}, {0,3,5,7,10}, {0,4,7}, {0,3,7}, {}};
+        final int[][] sets = {{}, {0,2,4,5,7,9,11}, {0,2,3,5,7,8,10}, {0,3,5,7,10}, {0,4,7}, {0,3,7}, {}, {}, {}};
         Shader wood;
         final RectF rect = new RectF();
 
@@ -697,30 +853,44 @@ public class MainActivity extends Activity {
 
             // Notas
             float R = u * .40f;
+            boolean findMode = mode == M_FIND && qRoot >= 0;
+            boolean intervalLabels = labelIntervals || mode == M_INTERVALS || findMode;
+            int base = findMode ? qRoot % 12 : root;
             for (int f = 0; f < 20; f++) for (int s = 0; s < 6; s++) {
                 int n = OPEN[s] + f;
-                boolean show = mode == 0;
+                int iv = semis(base, n);
+                boolean show = mode == 0 || mode == M_INTERVALS;
                 for (int a : sets[mode]) if ((n - root + 12) % 12 == a) show = true;
                 boolean selected = s == lastString && f == lastFret;
                 boolean fromMic = n == heard; // todas las posiciones de la nota que oye el micrófono
+                boolean isQRoot = findMode && s == qRootString && f == qRootFret;
+                boolean answer = findMode && revealing && isAnswer(n);
+                if (findMode) show = isQRoot || answer;
                 if (!show && !selected && !fromMic) continue;
                 float x = (f + .5f) * w, y = (s + 1.5f) * h;
-                int col = selected ? GOLD : fromMic ? VIOLET : n % 12 == root ? ACCENT : NOTE;
+                int col;
+                if (selected && findMode && revealing && !answer) col = RED;
+                else if (selected) col = GOLD;
+                else if (answer) col = GREEN;
+                else if (fromMic) col = VIOLET;
+                else if (intervalLabels) col = intervalColor(iv);
+                else col = n % 12 == root ? ACCENT : NOTE;
                 if (selected) { p.setColor(0x55FFD166); c.drawCircle(x, y, R * 1.35f, p); }
                 else if (fromMic) { p.setColor(0x558B5CF6); c.drawCircle(x, y, R * 1.35f, p); }
+                else if (isQRoot) { p.setColor(0x5514B8A6); c.drawCircle(x, y, R * 1.45f, p); }
                 p.setColor(0x66000000);
                 c.drawCircle(x, y + R * .12f, R, p);
                 p.setShader(new RadialGradient(x - R * .35f, y - R * .35f, R * 1.4f, lighten(col, .35f), col, Shader.TileMode.CLAMP));
                 c.drawCircle(x, y, R, p);
                 p.setShader(null);
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(u * .04f);
-                p.setColor(selected ? 0xFFFFF3C4 : 0x59FFFFFF);
+                p.setStrokeWidth(u * (isQRoot ? .08f : .04f));
+                p.setColor(selected ? 0xFFFFF3C4 : isQRoot ? Color.WHITE : 0x59FFFFFF);
                 c.drawCircle(x, y, R, p);
                 p.setStyle(Paint.Style.FILL);
-                String label = pitch(n);
+                String label = isQRoot ? "R" : intervalLabels ? INTERVALS[iv] : pitch(n);
                 p.setTextSize(R * (label.length() > 2 ? .62f : .78f));
-                p.setColor(selected ? INK : Color.WHITE);
+                p.setColor(isLight(col) ? INK : Color.WHITE);
                 c.drawText(label, x, y + p.getTextSize() / 3, p);
             }
         }
