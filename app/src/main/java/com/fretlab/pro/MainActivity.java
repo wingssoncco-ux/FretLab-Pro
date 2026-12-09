@@ -44,10 +44,6 @@ public class MainActivity extends Activity {
     static final int[][] LEVELS = {{3, 4, 7}, {3, 4, 5, 7, 8, 9, 10, 11}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
     static final String[] LEVEL_NAMES = {"3as y 5as", "+ 4as, 6as, 7as", "Todos"};
 
-    // Zonas del mástil: nombre, primer y último traste
-    static final String[] ZONE_NAMES = {"Todo el mástil","Abierta 0–4","V 5–8","VII 7–10","IX 9–12","XII 12–15","XV 15–19"};
-    static final int[][] ZONES = {{0, 19}, {0, 4}, {5, 8}, {7, 10}, {9, 12}, {12, 15}, {15, 19}};
-
     // Qué notas pide la práctica (respecto al TONO)
     static final String[] PRACTICE_SCALES = {"Todas las notas", "Escala mayor", "Escala menor", "Pentatónica"};
     static final String[] SCALE_SHORT = {"", "mayor", "menor", "pentatónica"};
@@ -76,14 +72,15 @@ public class MainActivity extends Activity {
     int level = 0;
     int qRoot = -1, qRootString = -1, qRootFret = -1, qInterval = 0, qTarget = -1, qId = 0;
     boolean revealing = false;
-    int zone = 0, zLo = 0, zHi = 19, dragFrom = -1; // zone = -1: zona personalizada
-    boolean editingZone = false;
-    TextView editZoneChip;
+    // Zona de práctica: trastes zLo..zHi (0..19 = todo el mástil)
+    int zLo = 0, zHi = 19, dragFrom = -1, savedLo = 0, savedHi = 19;
+    boolean editingZone = false, dragMoved = false;
+    TextView editZoneChip, allZoneChip;
     int practiceScale = 0, seqPos = 0;
     boolean practiceRun = false;
 
     ArrayAdapter<String> keyAdapter;
-    final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>(), zoneChips = new ArrayList<>();
+    final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>();
     int lastString = -1, lastFret = -1;
     int target = 64, score = 0, attempts = 0, root = 0, mode = 0;
     boolean quiz = false;
@@ -110,8 +107,8 @@ public class MainActivity extends Activity {
     int zoneLo() { return zLo; }
     int zoneHi() { return zHi; }
     boolean zoneActive() { return zLo > 0 || zHi < 19; }
-    String zoneLabel() { return zone >= 0 ? ZONE_NAMES[zone] : "trastes " + zLo + "–" + zHi; }
-    String zoneShort() { return zone >= 0 ? ZONE_NAMES[zone].split(" ")[0] : zLo + "–" + zHi; }
+    String zoneLabel() { return zLo == zHi ? "traste " + zLo : "trastes " + zLo + "–" + zHi; }
+    String zoneShort() { return zLo == zHi ? "T" + zLo : "T" + zLo + "–" + zHi; }
     boolean fretInZone(int f) { return f >= zoneLo() && f <= zoneHi(); }
     /** ¿Se puede tocar la nota n dentro de la zona en alguna cuerda? */
     boolean noteInZone(int n) {
@@ -121,18 +118,10 @@ public class MainActivity extends Activity {
     /** Nota al azar de una posición (cuerda, traste) dentro de la zona. */
     int zoneNote() { return OPEN[random.nextInt(6)] + zoneLo() + random.nextInt(zoneHi() - zoneLo() + 1); }
 
-    void setZone(int z) {
-        setZoneRange(ZONES[z][0], ZONES[z][1]);
-        setEditingZone(false);
-        zoneChanged();
-    }
-
-    /** Fija la zona a un rango libre de trastes; si coincide con una posición fija, la marca. */
     void setZoneRange(int lo, int hi) {
         lo = Math.max(0, Math.min(19, lo));
         hi = Math.max(lo, Math.min(19, hi));
-        zLo = lo; zHi = hi; zone = -1;
-        for (int i = 0; i < ZONES.length; i++) if (ZONES[i][0] == lo && ZONES[i][1] == hi) zone = i;
+        zLo = lo; zHi = hi;
     }
 
     /** Desplaza la zona un traste sin cambiar su ancho. */
@@ -142,19 +131,36 @@ public class MainActivity extends Activity {
         zoneChanged();
     }
 
+    /** Ensancha (+1) o angosta (-1) la zona por el lado agudo; si ya llega al traste 19, crece hacia atrás. */
+    void resizeZone(int d) {
+        if (d > 0) { if (zHi < 19) zHi++; else if (zLo > 0) zLo--; }
+        else if (zHi > zLo) zHi--;
+        zoneChanged();
+    }
+
     void setEditingZone(boolean on) {
         editingZone = on;
         dragFrom = -1;
-        if (editZoneChip != null) styleChip(editZoneChip, on);
+        dragMoved = false;
+        if (editZoneChip != null) {
+            styleChip(editZoneChip, on);
+            editZoneChip.setText(on ? "✕ Cancelar" : "✎ Marcar zona");
+        }
         if (on) {
+            savedLo = zLo; savedHi = zHi; // para poder cancelar
             setOptionsOpen(false);
-            status.setText("✎ Arrastra sobre el diapasón de un traste a otro para marcar tu zona");
+            status.setText("✎ Toca el traste donde empieza la zona y luego donde termina (o arrastra de uno a otro)");
         }
         board.invalidate();
     }
 
+    void finishZoneEdit() {
+        setEditingZone(false);
+        zoneChanged();
+    }
+
     void zoneChanged() {
-        select(zoneChips, zone); // zona personalizada: ninguna posición fija marcada
+        if (allZoneChip != null) styleChip(allZoneChip, !zoneActive());
         refreshOptionsChip();
         if (mode == M_PRACTICE) restartPractice();
         else if (mode == M_FIND) nextInterval();
@@ -362,23 +368,32 @@ public class MainActivity extends Activity {
         // Fila de zonas: dónde se practica en el mástil
         LinearLayout zoneRow = scrollRow(optionsPanel);
         zoneRow.addView(caption("ZONA"));
-        for (int i = 0; i < ZONES.length; i++) {
-            final int z = i;
-            TextView zc = chip(ZONE_NAMES[i]);
-            zoneChips.add(zc);
-            zoneRow.addView(zc, cell(0));
-            zc.setOnClickListener(v -> setZone(z));
-        }
-        select(zoneChips, 0);
-        editZoneChip = chip("✎ Personalizar");
+        allZoneChip = chip("Todo el mástil");
+        styleChip(allZoneChip, true);
+        zoneRow.addView(allZoneChip, cell(0));
+        allZoneChip.setOnClickListener(v -> { setEditingZone(false); setZoneRange(0, 19); zoneChanged(); });
+        editZoneChip = chip("✎ Marcar zona");
         zoneRow.addView(editZoneChip, cell(0));
-        editZoneChip.setOnClickListener(v -> setEditingZone(!editingZone));
+        editZoneChip.setOnClickListener(v -> {
+            boolean on = !editingZone;
+            if (!on) setZoneRange(savedLo, savedHi); // cancelar: vuelve a la zona anterior
+            setEditingZone(on);
+            if (!on) zoneChanged();
+        });
+        zoneRow.addView(caption("MOVER"));
         TextView left = chip("◀");
         zoneRow.addView(left, cell(0));
         left.setOnClickListener(v -> shiftZone(-1));
         TextView rightShift = chip("▶");
         zoneRow.addView(rightShift, cell(0));
         rightShift.setOnClickListener(v -> shiftZone(1));
+        zoneRow.addView(caption("ANCHO"));
+        TextView narrower = chip("−");
+        zoneRow.addView(narrower, cell(0));
+        narrower.setOnClickListener(v -> resizeZone(-1));
+        TextView wider = chip("+");
+        zoneRow.addView(wider, cell(0));
+        wider.setOnClickListener(v -> resizeZone(1));
 
         // Fila de práctica: qué notas se piden y en qué orden
         LinearLayout practiceRow = scrollRow(optionsPanel);
@@ -921,6 +936,7 @@ public class MainActivity extends Activity {
         final int[][] sets = {{}, {0,2,4,5,7,9,11}, {0,2,3,5,7,8,10}, {0,3,5,7,10}, {0,4,7}, {0,3,7}, {}, {}, {}};
         Shader wood;
         final RectF rect = new RectF();
+        int dragEdge = 0; // -1 arrastrando el extremo izquierdo, 1 el derecho
 
         Board() { super(MainActivity.this); }
 
@@ -1060,6 +1076,35 @@ public class MainActivity extends Activity {
                 p.setColor(isLight(col) ? INK : Color.WHITE);
                 c.drawText(label, x, y + p.getTextSize() / 3, p);
             }
+            if (!editingZone) {
+                handle(c, zoneLo() * w, w, h, bot, u, dragEdge == -1);
+                handle(c, (zoneHi() + 1) * w, w, h, bot, u, dragEdge == 1);
+            }
+        }
+
+        /** Agarradera de un extremo de la zona: pastilla arriba (en la fila de trastes) y línea guía. */
+        void handle(Canvas c, float x, float w, float h, float bot, float u, boolean active) {
+            float W = getWidth(), pw = Math.max(w * .42f, dp(16)), ph = h * .86f;
+            float cx = Math.max(pw / 2, Math.min(W - pw / 2, x));
+            int col = active ? GOLD : ACCENT;
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(active ? 0x99FFD166 : 0x6614B8A6);
+            p.setStrokeWidth(u * (active ? .08f : .05f));
+            c.drawLine(cx, h, cx, bot, p);
+            p.setColor(0x66000000);
+            rect.set(cx - pw / 2, h * .07f + u * .05f, cx + pw / 2, h * .07f + ph + u * .05f);
+            c.drawRoundRect(rect, pw / 2, pw / 2, p);
+            p.setColor(col);
+            rect.set(cx - pw / 2, h * .07f, cx + pw / 2, h * .07f + ph);
+            c.drawRoundRect(rect, pw / 2, pw / 2, p);
+            // Estrías de agarre
+            p.setColor(INK);
+            p.setStrokeWidth(Math.max(1, u * .035f));
+            for (int k = -1; k <= 1; k++) {
+                float gx = cx + k * pw * .2f;
+                c.drawLine(gx, h * .07f + ph * .3f, gx, h * .07f + ph * .7f, p);
+            }
         }
 
         void inlay(Canvas c, float x, float y, float r) {
@@ -1070,19 +1115,57 @@ public class MainActivity extends Activity {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             int a = e.getActionMasked();
-            if (editingZone) {
-                // Modo personalizar: arrastrar de un traste a otro marca la zona
-                int f = Math.max(0, Math.min(19, (int) (e.getX() * 20 / getWidth())));
-                if (a == MotionEvent.ACTION_DOWN) dragFrom = f;
-                if (dragFrom >= 0 && (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE || a == MotionEvent.ACTION_UP)) {
-                    setZoneRange(Math.min(dragFrom, f), Math.max(dragFrom, f));
-                    status.setText("✎ Zona: " + zoneLabel());
+            float bw = getWidth() / 20f, bh = getHeight() / 7f, ex = e.getX();
+            // Agarraderas: en la fila de números de traste, cerca de cada extremo de la zona
+            if (!editingZone && a == MotionEvent.ACTION_DOWN && e.getY() < bh * 1.15f) {
+                float dl = Math.abs(ex - zoneLo() * bw), dr = Math.abs(ex - (zoneHi() + 1) * bw);
+                if (Math.min(dl, dr) < bw * .9f) {
+                    dragEdge = dl <= dr ? -1 : 1;
+                    // Con la zona de un solo traste ambos extremos están juntos: decide el lado tocado
+                    if (zoneLo() == zoneHi() && dl < bw * .9f && dr < bw * .9f)
+                        dragEdge = ex < (zoneLo() + .5f) * bw ? -1 : 1;
+                    status.setText("↔ Zona: " + zoneLabel());
                     invalidate();
+                    return true;
                 }
+            }
+            if (dragEdge != 0) {
+                int b = Math.round(ex / bw); // borde entre trastes más cercano (0..20)
+                if (dragEdge < 0) setZoneRange(Math.min(b, zoneHi()), zoneHi());
+                else setZoneRange(zoneLo(), Math.max(zoneLo(), b - 1));
+                status.setText("↔ Zona: " + zoneLabel());
                 if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                    setEditingZone(false);
+                    dragEdge = 0;
                     zoneChanged();
                 }
+                invalidate();
+                return true;
+            }
+            if (editingZone) {
+                // Marcar zona: dos toques (inicio y fin) o un arrastre de un traste a otro
+                int f = Math.max(0, Math.min(19, (int) (e.getX() * 20 / getWidth())));
+                if (a == MotionEvent.ACTION_DOWN) {
+                    if (dragFrom < 0) {
+                        dragFrom = f;
+                        dragMoved = false;
+                        setZoneRange(f, f);
+                    } else {
+                        // Segundo toque: cierra la zona entre ambos trastes
+                        setZoneRange(Math.min(dragFrom, f), Math.max(dragFrom, f));
+                        finishZoneEdit();
+                        return true;
+                    }
+                } else if (a == MotionEvent.ACTION_MOVE && dragFrom >= 0) {
+                    if (f != dragFrom) dragMoved = true;
+                    setZoneRange(Math.min(dragFrom, f), Math.max(dragFrom, f));
+                } else if (a == MotionEvent.ACTION_UP && dragFrom >= 0 && dragMoved) {
+                    setZoneRange(Math.min(dragFrom, f), Math.max(dragFrom, f));
+                    finishZoneEdit();
+                    return true;
+                }
+                if (dragFrom >= 0) status.setText(dragMoved ? "✎ Zona: " + zoneLabel()
+                        : "✎ Empieza en el traste " + dragFrom + " · ahora toca el traste donde termina");
+                invalidate();
                 return true;
             }
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
