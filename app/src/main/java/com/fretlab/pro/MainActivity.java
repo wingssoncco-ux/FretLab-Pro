@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     static final int[][] LEVELS = {{3, 4, 7}, {3, 4, 5, 7, 8, 9, 10, 11}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
     static final String[] LEVEL_NAMES = {"3as y 5as", "+ 4as, 6as, 7as", "Todos"};
 
+    // Zonas del mástil: nombre, primer y último traste
+    static final String[] ZONE_NAMES = {"Todo el mástil","Abierta 0–4","V 5–8","VII 7–10","IX 9–12","XII 12–15","XV 15–19"};
+    static final int[][] ZONES = {{0, 19}, {0, 4}, {5, 8}, {7, 10}, {9, 12}, {12, 15}, {15, 19}};
+
     // Paleta
     static final int BG_TOP = 0xFF111A2E, BG_BOTTOM = 0xFF0A0F1C;
     static final int PANEL = 0xFF131C2E, CHIP = 0xFF1E293B, BORDER = 0xFF2C3B55;
@@ -67,9 +71,10 @@ public class MainActivity extends Activity {
     int level = 0;
     int qRoot = -1, qRootString = -1, qRootFret = -1, qInterval = 0, qTarget = -1, qId = 0;
     boolean revealing = false;
+    int zone = 0;
 
     ArrayAdapter<String> keyAdapter;
-    final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>();
+    final List<TextView> modeChips = new ArrayList<>(), viewChips = new ArrayList<>(), zoneChips = new ArrayList<>();
     int lastString = -1, lastFret = -1;
     int target = 64, score = 0, attempts = 0, root = 0, mode = 0;
     boolean quiz = false;
@@ -91,6 +96,28 @@ public class MainActivity extends Activity {
     }
     static boolean isLight(int c) { return (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000 > 170; }
     static int semis(int from, int to) { return ((to - from) % 12 + 12) % 12; }
+
+    // ---------- Zonas ----------
+    int zoneLo() { return ZONES[zone][0]; }
+    int zoneHi() { return ZONES[zone][1]; }
+    boolean fretInZone(int f) { return f >= zoneLo() && f <= zoneHi(); }
+    /** ¿Se puede tocar la nota n dentro de la zona en alguna cuerda? */
+    boolean noteInZone(int n) {
+        for (int s = 0; s < 6; s++) if (fretInZone(n - OPEN[s])) return true;
+        return false;
+    }
+    /** Nota al azar de una posición (cuerda, traste) dentro de la zona. */
+    int zoneNote() { return OPEN[random.nextInt(6)] + zoneLo() + random.nextInt(zoneHi() - zoneLo() + 1); }
+
+    void setZone(int z) {
+        zone = z;
+        select(zoneChips, z);
+        refreshOptionsChip();
+        if (mode == M_PRACTICE) { Arrays.fill(upcoming, 0); next(); }
+        else if (mode == M_FIND) nextInterval();
+        board.invalidate();
+        trainer.invalidate();
+    }
 
     /** Color por familia de intervalo: 3as doradas, 5as azules, 7as rosas… */
     static int intervalColor(int iv) {
@@ -264,6 +291,18 @@ public class MainActivity extends Activity {
         }
         select(modeChips, 0);
 
+        // Fila de zonas: dónde se practica en el mástil
+        LinearLayout zoneRow = scrollRow(optionsPanel);
+        zoneRow.addView(caption("ZONA"));
+        for (int i = 0; i < ZONES.length; i++) {
+            final int z = i;
+            TextView zc = chip(ZONE_NAMES[i]);
+            zoneChips.add(zc);
+            zoneRow.addView(zc, cell(0));
+            zc.setOnClickListener(v -> setZone(z));
+        }
+        select(zoneChips, 0);
+
         // Fila 2: tono, etiquetas, nivel de intervalos y octava
         LinearLayout row2 = scrollRow(optionsPanel);
         row2.addView(caption("TONO"));
@@ -413,7 +452,8 @@ public class MainActivity extends Activity {
     void refreshOptionsChip() {
         if (optionsChip == null) return;
         boolean usesKey = mode >= 1 && mode <= 5 || mode == M_INTERVALS || labelIntervals && mode == 0;
-        optionsChip.setText("☰ " + MODES[mode] + (usesKey ? " · " + pitch(root) : ""));
+        optionsChip.setText("☰ " + MODES[mode] + (usesKey ? " · " + pitch(root) : "")
+                + (zone != 0 ? " · " + ZONE_NAMES[zone].split(" ")[0] : ""));
     }
 
     void setMode(int k) {
@@ -457,11 +497,13 @@ public class MainActivity extends Activity {
     }
 
     void next() {
-        target = upcoming[0] >= 40 ? upcoming[0] : 40 + random.nextInt(44);
-        for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : 40 + random.nextInt(44);
-        upcoming[3] = 40 + random.nextInt(44);
+        // Las notas pedidas salen solo de posiciones dentro de la zona elegida
+        target = upcoming[0] >= 40 ? upcoming[0] : zoneNote();
+        for (int i = 0; i < 3; i++) upcoming[i] = upcoming[i + 1] >= 40 ? upcoming[i + 1] : zoneNote();
+        upcoming[3] = zoneNote();
         beatStart = SystemClock.uptimeMillis();
-        status.setText("Ubica " + name(target) + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak + "  ·  " + bpm + " BPM");
+        status.setText("Ubica " + name(target) + (zone != 0 ? " en " + ZONE_NAMES[zone] : "")
+                + "  ·  " + score + "/" + attempts + "  ·  Racha " + streak + "  ·  " + bpm + " BPM");
     }
 
     void hit(int n) {
@@ -488,12 +530,19 @@ public class MainActivity extends Activity {
         revealing = false;
         qId++;
         int[] choices = LEVELS[level];
-        for (int tries = 0; tries < 100; tries++) {
-            int s = random.nextInt(6), f = random.nextInt(13), iv = choices[random.nextInt(choices.length)];
+        // Con "Todo el mástil" la raíz cae entre los trastes 0 y 12, como antes;
+        // con una zona, la raíz y la respuesta tienen que estar dentro de ella.
+        int lo = zoneLo(), hi = zone == 0 ? 12 : zoneHi();
+        boolean found = false;
+        for (int tries = 0; tries < 400 && !found; tries++) {
+            boolean anywhere = tries >= 300; // red de seguridad: nunca quedarse sin pregunta
+            int s = random.nextInt(6), f = anywhere ? random.nextInt(13) : lo + random.nextInt(hi - lo + 1);
+            int iv = choices[random.nextInt(choices.length)];
             int r = OPEN[s] + f;
             if (r + iv > 83) continue; // el destino tiene que existir en el diapasón
+            if (!anywhere && !noteInZone(r + iv)) continue;
             qRootString = s; qRootFret = f; qRoot = r; qInterval = iv; qTarget = r + iv;
-            break;
+            found = true;
         }
         lastString = -1; lastFret = -1;
         status.setText("Raíz " + name(qRoot) + " → toca la " + INTERVAL_NAMES[qInterval] + " ↑  ·  "
@@ -789,7 +838,7 @@ public class MainActivity extends Activity {
             p.setTextSize(Math.min(w * .36f, h * .38f));
             for (int f = 0; f < 20; f++) {
                 boolean sel = f == lastFret;
-                p.setColor(sel ? GOLD : isMarker(f) ? TEXT : MUTED);
+                p.setColor(sel ? GOLD : !fretInZone(f) ? 0xFF475569 : zone != 0 ? ACCENT : isMarker(f) ? TEXT : MUTED);
                 c.drawText("" + f, (f + .5f) * w, h * .62f, p);
             }
 
@@ -851,6 +900,20 @@ public class MainActivity extends Activity {
                 c.drawLine(0, y - t * .2f, W, y - t * .2f, p);
             }
 
+            // Zona activa: oscurece el resto del mástil y enmarca la zona
+            if (zone != 0) {
+                float zl = zoneLo() * w, zr = (zoneHi() + 1) * w;
+                p.setColor(0xB30A0F1C);
+                if (zl > 0) c.drawRect(0, top - u * .05f, zl, bot + u * .05f, p);
+                if (zr < W) c.drawRect(zr, top - u * .05f, W, bot + u * .05f, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(u * .07f);
+                p.setColor(ACCENT);
+                rect.set(zl + u * .04f, top - u * .04f, zr - u * .04f, bot + u * .04f);
+                c.drawRoundRect(rect, u * .2f, u * .2f, p);
+                p.setStyle(Paint.Style.FILL);
+            }
+
             // Notas
             float R = u * .40f;
             boolean findMode = mode == M_FIND && qRoot >= 0;
@@ -866,6 +929,7 @@ public class MainActivity extends Activity {
                 boolean isQRoot = findMode && s == qRootString && f == qRootFret;
                 boolean answer = findMode && revealing && isAnswer(n);
                 if (findMode) show = isQRoot || answer;
+                if (!fretInZone(f) && !isQRoot) show = false; // fuera de la zona solo se ve lo tocado u oído
                 if (!show && !selected && !fromMic) continue;
                 float x = (f + .5f) * w, y = (s + 1.5f) * h;
                 int col;
