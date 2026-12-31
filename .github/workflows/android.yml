@@ -1,5 +1,7 @@
 name: Android APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,3 +19,15 @@ jobs:
         with:
           name: FretLab-Pro-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+      # Publica el APK como Release con enlace directo, sin iniciar sesión
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk FretLab-Pro.apk
+          TAG="latest-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" FretLab-Pro.apk \
+            --target "$GITHUB_SHA" \
+            --title "FretLab Pro ($GITHUB_REF_NAME) · ${GITHUB_SHA::7}" \
+            --notes "APK generado automáticamente desde la rama $GITHUB_REF_NAME, commit $GITHUB_SHA."
