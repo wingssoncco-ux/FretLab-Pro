@@ -501,7 +501,7 @@ public class MainActivity extends Activity {
             b2.setOnClickListener(v -> {
                 display = d;
                 select(viewChips, d);
-                trainer.setVisibility(d == 0 ? View.GONE : View.VISIBLE);
+                applyDisplayLayout();
                 setMode(d != 0 ? M_PRACTICE : 0);
                 setOptionsOpen(false);
             });
@@ -575,6 +575,16 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Reparte la altura entre el entrenador y el diapasón: la cascada ocupa la mayor parte. */
+    void applyDisplayLayout() {
+        trainer.setVisibility(display == 0 ? View.GONE : View.VISIBLE);
+        float tw = display == 1 ? 2.6f : display == 3 ? 1.8f : 1f;
+        ((LinearLayout.LayoutParams) trainer.getLayoutParams()).weight = tw;
+        ((LinearLayout.LayoutParams) board.getLayoutParams()).weight = 1;
+        trainer.requestLayout();
+        board.requestLayout();
+    }
+
     void setOptionsOpen(boolean open) {
         optionsPanel.setVisibility(open ? View.VISIBLE : View.GONE);
         styleChip(optionsChip, open);
@@ -596,7 +606,7 @@ public class MainActivity extends Activity {
         if (k != M_PRACTICE && display != 0) {
             display = 0;
             select(viewChips, 0);
-            trainer.setVisibility(View.GONE);
+            applyDisplayLayout();
         }
         select(modeChips, k);
         if (k == M_PRACTICE) next();
@@ -1279,28 +1289,30 @@ public class MainActivity extends Activity {
                 panel(c, 0, 0, right, H);
                 c.save();
                 c.clipRect(rect);
-                float lw = right / 12f, hitY = H * .82f;
+                float lw = right / 12f, hitY = H * .84f;
+                float laneText = Math.min(lw * .38f, Math.max(dp(12), H * .055f));
                 for (int i = 0; i < 12; i++) {
                     boolean sharp = i == 1 || i == 3 || i == 6 || i == 8 || i == 10;
                     if (sharp) { p.setColor(0x26000000); c.drawRect(i * lw, 0, (i + 1) * lw, H, p); }
                     if (i > 0) { p.setColor(0x1FFFFFFF); p.setStrokeWidth(dp(1)); c.drawLine(i * lw, 0, i * lw, H, p); }
-                    label(c, pitch(i), (i + .5f) * lw, H * .95f, Math.min(lw * .32f, dp(11)), i == target % 12 ? ACCENT : MUTED);
+                    label(c, pitch(i), (i + .5f) * lw, H - laneText * .45f, laneText, i == target % 12 ? ACCENT : MUTED);
                 }
+                float bh = Math.max(dp(14), Math.min(H * .075f, dp(40)));
+                float bw = lw * .45f, noteText = Math.min(bh * 1.05f, bw * .75f);
                 p.setColor(0x3314B8A6);
-                c.drawRect(0, hitY - dp(6), right, hitY + dp(6), p);
+                c.drawRect(0, hitY - bh * .6f, right, hitY + bh * .6f, p);
                 p.setColor(ACCENT);
-                p.setStrokeWidth(dp(2.5f));
+                p.setStrokeWidth(dp(3));
                 c.drawLine(0, hitY, right, hitY, p);
                 for (int i = 3; i >= 0; i--) {
                     int n = note(i);
                     float x = (n % 12 + .5f) * lw, y = hitY + (phase - i - 1) * H * .23f;
-                    float bw = Math.min(lw * .42f, dp(26)), bh = dp(12);
                     int col = i == 0 ? ACCENT : 0xFF3B5B8C;
                     rect.set(x - bw, y - bh, x + bw, y + bh);
                     p.setShader(new LinearGradient(0, y - bh, 0, y + bh, lighten(col, .25f), col, Shader.TileMode.CLAMP));
-                    c.drawRoundRect(rect, dp(6), dp(6), p);
+                    c.drawRoundRect(rect, bh * .45f, bh * .45f, p);
                     p.setShader(null);
-                    label(c, name(n), x, y + dp(4), dp(11), Color.WHITE);
+                    label(c, name(n), x, y + noteText * .36f, noteText, Color.WHITE);
                 }
                 c.restore();
             }
