@@ -3,6 +3,7 @@ package com.fretlab.pro;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
@@ -60,7 +61,8 @@ public class MainActivity extends Activity {
 
     SoundPool pool; int[] sounds = new int[84];
     Board board; Trainer trainer; Tuner tuner; TextView status, played, bpmLabel, micChip, optionsChip;
-    LinearLayout optionsPanel;
+    LinearLayout optionsPanel, header, statusRow;
+    TextView title;
     Spinner keys;
     // Escucha por micrófono
     Listener listener;
@@ -300,8 +302,8 @@ public class MainActivity extends Activity {
         base.setPadding(pad, (int) dp(6), pad, (int) dp(8));
 
         // Cabecera (siempre visible): título, estado, afinador, micrófono, nota y botón de opciones
-        LinearLayout header = row();
-        TextView title = new TextView(this);
+        header = row();
+        title = new TextView(this);
         SpannableString ss = new SpannableString("FretLab Pro");
         ss.setSpan(new ForegroundColorSpan(ACCENT), 8, 11, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         title.setText(ss);
@@ -343,6 +345,12 @@ public class MainActivity extends Activity {
         header.addView(optionsChip, cell(0));
         optionsChip.setOnClickListener(v -> setOptionsOpen(optionsPanel.getVisibility() != View.VISIBLE));
         base.addView(header);
+        // En vertical el estado (y el afinador) bajan a su propia fila para que quepan
+        statusRow = row();
+        statusRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(-1, -2);
+        srlp.topMargin = (int) dp(4);
+        base.addView(statusRow, srlp);
 
         // Panel de opciones plegable
         optionsPanel = new LinearLayout(this);
@@ -563,6 +571,7 @@ public class MainActivity extends Activity {
         blp.topMargin = (int) dp(6);
         base.addView(board, blp);
         setContentView(base);
+        applyOrientation();
 
         clock.post(new Runnable() {
             public void run() {
@@ -575,10 +584,51 @@ public class MainActivity extends Activity {
         });
     }
 
+    boolean isPortrait() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    @Override public void onConfigurationChanged(Configuration nc) {
+        super.onConfigurationChanged(nc);
+        applyOrientation();
+    }
+
+    /** Reacomoda la cabecera según la pantalla esté en vertical u horizontal. */
+    void applyOrientation() {
+        boolean portrait = isPortrait();
+        ViewGroup want = portrait ? statusRow : header;
+        if (status.getParent() != want) {
+            ((ViewGroup) status.getParent()).removeView(status);
+            ((ViewGroup) tuner.getParent()).removeView(tuner);
+            LinearLayout.LayoutParams tulp = cell(0);
+            tulp.width = (int) dp(110);
+            tulp.height = (int) dp(28);
+            if (portrait) {
+                statusRow.addView(status, cell(1));
+                statusRow.addView(tuner, tulp);
+            } else {
+                header.addView(status, 1, cell(1));
+                header.addView(tuner, 2, tulp);
+            }
+        }
+        statusRow.setVisibility(portrait ? View.VISIBLE : View.GONE);
+        title.setTextSize(portrait ? 17 : 20);
+        ((LinearLayout.LayoutParams) title.getLayoutParams()).rightMargin = (int) dp(portrait ? 6 : 16);
+        // En vertical el botón de opciones ocupa el espacio que sobra (y recorta su texto)
+        LinearLayout.LayoutParams olp = (LinearLayout.LayoutParams) optionsChip.getLayoutParams();
+        olp.width = portrait ? 0 : -2;
+        olp.weight = portrait ? 1 : 0;
+        optionsChip.setLayoutParams(olp);
+        title.requestLayout();
+        refreshMic();
+        applyDisplayLayout();
+    }
+
     /** Reparte la altura entre el entrenador y el diapasón: la cascada ocupa la mayor parte. */
     void applyDisplayLayout() {
         trainer.setVisibility(display == 0 ? View.GONE : View.VISIBLE);
-        float tw = display == 1 ? 2.6f : display == 3 ? 1.8f : 1f;
+        float tw = isPortrait() ? (display == 1 ? 1.4f : display == 3 ? 1.8f : 1f)
+                : display == 1 ? 2.6f : display == 3 ? 1.8f : 1f;
         ((LinearLayout.LayoutParams) trainer.getLayoutParams()).weight = tw;
         ((LinearLayout.LayoutParams) board.getLayoutParams()).weight = 1;
         trainer.requestLayout();
@@ -760,7 +810,7 @@ public class MainActivity extends Activity {
     void refreshMic() {
         if (micChip == null) return;
         styleChip(micChip, wantListen);
-        micChip.setText(wantListen ? "🎤 Escuchando" : "🎤 Escuchar");
+        micChip.setText(isPortrait() ? (wantListen ? "🎤 ●" : "🎤") : wantListen ? "🎤 Escuchando" : "🎤 Escuchar");
         tuner.setVisibility(wantListen ? View.VISIBLE : View.GONE);
     }
 
@@ -961,17 +1011,32 @@ public class MainActivity extends Activity {
         Shader wood;
         final RectF rect = new RectF();
         int dragEdge = 0; // -1 arrastrando el extremo izquierdo, 1 el derecho
+        /** En vertical el mástil se dibuja girado 90°: los trastes bajan y las cuerdas van de izquierda
+         *  (6ª, Mi grave) a derecha (1ª). Todo se calcula en coordenadas "lógicas" horizontales LW × LH. */
+        boolean vert;
+        float LW = 1, LH = 1;
+        final Matrix toLogical = new Matrix();
 
         Board() { super(MainActivity.this); }
 
         @Override protected void onSizeChanged(int W, int H, int ow, int oh) {
-            float h = H / 7f;
+            vert = H > W * 1.1f;
+            LW = vert ? H : W;
+            LH = vert ? W : H;
+            // Pantalla (dx, dy) → lógico (x = dy, y = W − dx)
+            toLogical.setValues(new float[]{0, 1, 0, -1, 0, W, 0, 0, 1});
+            float h = LH / 7f;
             wood = new LinearGradient(0, h, 0, 7 * h,
                     new int[]{0xFF6B4329, 0xFF4A2E1B, 0xFF573621, 0xFF3A2414}, null, Shader.TileMode.CLAMP);
         }
 
         @Override protected void onDraw(Canvas c) {
-            float W = getWidth(), H = getHeight(), w = W / 20f, h = H / 7f, top = h, bot = 7 * h, u = Math.min(w, h);
+            float W = LW, H = LH, w = W / 20f, h = H / 7f, top = h, bot = 7 * h, u = Math.min(w, h);
+            if (vert) {
+                c.save();
+                c.translate(getWidth(), 0);
+                c.rotate(90);
+            }
             p.setStyle(Paint.Style.FILL);
             p.setShader(null);
             p.setTextAlign(Paint.Align.CENTER);
@@ -982,7 +1047,7 @@ public class MainActivity extends Activity {
             for (int f = 0; f < 20; f++) {
                 boolean sel = f == lastFret;
                 p.setColor(sel ? GOLD : !fretInZone(f) ? 0xFF475569 : zoneActive() ? ACCENT : isMarker(f) ? TEXT : MUTED);
-                c.drawText("" + f, (f + .5f) * w, h * .62f, p);
+                text(c, "" + f, (f + .5f) * w, h * .62f);
             }
 
             // Zona de cuerdas al aire (clavijero)
@@ -1098,17 +1163,28 @@ public class MainActivity extends Activity {
                 String label = isQRoot ? "R" : intervalLabels ? INTERVALS[iv] : pitch(n);
                 p.setTextSize(R * (label.length() > 2 ? .62f : .78f));
                 p.setColor(isLight(col) ? INK : Color.WHITE);
-                c.drawText(label, x, y + p.getTextSize() / 3, p);
+                text(c, label, x, y + p.getTextSize() / 3);
             }
             if (!editingZone) {
                 handle(c, zoneLo() * w, w, h, bot, u, dragEdge == -1);
                 handle(c, (zoneHi() + 1) * w, w, h, bot, u, dragEdge == 1);
             }
+            if (vert) c.restore();
+        }
+
+        /** Texto siempre derecho: con el mástil girado se contrarresta el giro alrededor de su centro. */
+        void text(Canvas c, String t, float x, float y) {
+            if (!vert) { c.drawText(t, x, y, p); return; }
+            float cy = y - p.getTextSize() * .35f;
+            c.save();
+            c.rotate(-90, x, cy);
+            c.drawText(t, x, y, p);
+            c.restore();
         }
 
         /** Agarradera de un extremo de la zona: pastilla arriba (en la fila de trastes) y línea guía. */
         void handle(Canvas c, float x, float w, float h, float bot, float u, boolean active) {
-            float W = getWidth(), pw = Math.max(w * .42f, dp(16)), ph = h * .86f;
+            float W = LW, pw = Math.max(w * .42f, dp(16)), ph = h * .86f;
             float cx = Math.max(pw / 2, Math.min(W - pw / 2, x));
             int col = active ? GOLD : ACCENT;
             p.setShader(null);
@@ -1138,8 +1214,17 @@ public class MainActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
+            if (!vert) return touch(e);
+            MotionEvent t = MotionEvent.obtain(e);
+            t.transform(toLogical);
+            boolean r = touch(t);
+            t.recycle();
+            return r;
+        }
+
+        boolean touch(MotionEvent e) {
             int a = e.getActionMasked();
-            float bw = getWidth() / 20f, bh = getHeight() / 7f, ex = e.getX();
+            float bw = LW / 20f, bh = LH / 7f, ex = e.getX();
             // Agarraderas: en la fila de números de traste, cerca de cada extremo de la zona
             if (!editingZone && a == MotionEvent.ACTION_DOWN && e.getY() < bh * 1.15f) {
                 float dl = Math.abs(ex - zoneLo() * bw), dr = Math.abs(ex - (zoneHi() + 1) * bw);
@@ -1167,7 +1252,7 @@ public class MainActivity extends Activity {
             }
             if (editingZone) {
                 // Marcar zona: dos toques (inicio y fin) o un arrastre de un traste a otro
-                int f = Math.max(0, Math.min(19, (int) (e.getX() * 20 / getWidth())));
+                int f = Math.max(0, Math.min(19, (int) (e.getX() * 20 / LW)));
                 if (a == MotionEvent.ACTION_DOWN) {
                     if (dragFrom < 0) {
                         dragFrom = f;
@@ -1194,7 +1279,7 @@ public class MainActivity extends Activity {
             }
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 int i = e.getActionIndex();
-                int f = (int) (e.getX(i) * 20 / getWidth()), s = (int) (e.getY(i) * 7 / getHeight()) - 1;
+                int f = (int) (e.getX(i) * 20 / LW), s = (int) (e.getY(i) * 7 / LH) - 1;
                 if (s >= 0 && s < 6 && f >= 0 && f < 20) {
                     lastString = s; lastFret = f;
                     hit(OPEN[s] + f);
@@ -1280,12 +1365,30 @@ public class MainActivity extends Activity {
 
         @Override protected void onDraw(Canvas c) {
             float W = getWidth(), H = getHeight(), gap = dp(6);
-            float split = display == 3 ? W * .45f : W;
             float phase = Math.min(1, (SystemClock.uptimeMillis() - beatStart) / (60000f / bpm));
             p.setTypeface(Typeface.DEFAULT_BOLD);
+            if (display == 1) cascade(c, W, H, phase);
+            else if (display == 2) staff(c, W, H, phase);
+            else if (display == 3) {
+                c.save();
+                if (H > W * .9f) {
+                    // Vertical: cascada arriba y partitura abajo
+                    float sh = (H - gap) / 2;
+                    cascade(c, W, sh, phase);
+                    c.translate(0, sh + gap);
+                    staff(c, W, sh, phase);
+                } else {
+                    float sw = W * .45f - gap / 2;
+                    cascade(c, sw, H, phase);
+                    c.translate(sw + gap, 0);
+                    staff(c, W - sw - gap, H, phase);
+                }
+                c.restore();
+            }
+        }
 
-            if (display == 1 || display == 3) {
-                float right = display == 3 ? split - gap / 2 : W;
+        void cascade(Canvas c, float right, float H, float phase) {
+            {
                 panel(c, 0, 0, right, H);
                 c.save();
                 c.clipRect(rect);
@@ -1316,9 +1419,11 @@ public class MainActivity extends Activity {
                 }
                 c.restore();
             }
+        }
 
-            if (display == 2 || display == 3) {
-                float left = display == 3 ? split + gap / 2 : 0;
+        void staff(Canvas c, float W, float H, float phase) {
+            {
+                float left = 0;
                 panel(c, left, 0, W, H);
                 c.save();
                 c.clipRect(rect);
